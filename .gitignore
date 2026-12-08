@@ -1,0 +1,25 @@
+# Previous attempt and scratch
+/_archive/
+/_work/
+
+# Engine build output
+/engine/build/
+/engine/out/
+/engine/vcpkg_installed/
+
+# App
+/app/node_modules/
+/app/dist/
+/app/out/
+/app/release/
+/app/test-results/
+/app/playwright-report/
+
+# Generated test media
+/engine/tests/data/generated/
+
+# Tooling
+.vs/
+.vscode/
+*.user
+/.claude/
