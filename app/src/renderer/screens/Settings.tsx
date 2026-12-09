@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { call, errorMessage, native } from '../api/client';
 import type { Stats } from '../api/types';
+import { ComputeCard } from '../components/compute';
 import { PageHeader } from '../components/Shell';
-import { Badge, Button, Card, Field, INPUT, Modal, T1, T2 } from '../components/ui';
+import { Button, Card, Field, INPUT, Modal, T1, T2 } from '../components/ui';
 import { locale, useT } from '../i18n';
 import { formatNumber } from '../lib/format';
 import { href } from '../router';
@@ -111,19 +112,7 @@ export function Settings() {
           <div><Button icon="restart_alt" onClick={() => setPref('tourSeen', false)}>{t('settings.showTour', 'Show the welcome tour again')}</Button></div>
         </Card>
 
-        <Card label={t('settings.compute', 'Compute')}>
-          <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.compute', 'Compute')}</h2>
-          <dl>
-            <Row label={t('settings.cpu', 'Processor')}>{info ? `${info.cpu.brand} · ${t('settings.threads', '{n} threads', { n: info.cpu.threads })}` : '—'}</Row>
-            <Row label={t('settings.simd', 'Acceleration')}>
-              {info ? <span className="inline-flex flex-wrap gap-xs"><Badge tone="neutral">{info.cpu.simd}</Badge>{info.cpu.shaNi && <Badge tone="success" icon="bolt">{t('settings.shaNi', 'SHA extensions')}</Badge>}</span> : '—'}
-            </Row>
-            <Row label={t('settings.gpu', 'GPU')}>
-              {info?.gpu.available ? <Badge tone="success" icon="memory">{info.gpu.name ?? 'NVIDIA'}</Badge> : <span>{info?.gpu.reason ?? '—'}</span>}
-            </Row>
-          </dl>
-          <p className={`font-body text-label-md ${T2}`}>{t('settings.computeHint', 'Hashing runs on the CPU. Results are identical whichever device computes them.')}</p>
-        </Card>
+        <ComputeCard info={info} />
 
         <Card label={t('settings.storage', 'Storage')}>
           <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.storage', 'Storage')}</h2>

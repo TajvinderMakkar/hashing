@@ -31,6 +31,11 @@ const rendererRoot = resolve(__dirname, '..', 'renderer');
 function enginePath(): string {
   if (process.env.HV_ENGINE_PATH) return process.env.HV_ENGINE_PATH;
   if (app.isPackaged) return join(process.resourcesPath, 'engine', 'hashvault_engine.exe');
+  // Development: the full build (with the optional CUDA backend) when present, else CPU-only.
+  for (const preset of ['cuda', 'cpu']) {
+    const p = resolve(__dirname, '..', '..', '..', 'engine', 'build', preset, 'Release', 'hashvault_engine.exe');
+    if (existsSync(p)) return p;
+  }
   return resolve(__dirname, '..', '..', '..', 'engine', 'build', 'cpu', 'Release', 'hashvault_engine.exe');
 }
 
@@ -228,7 +233,7 @@ function registerIpc(): void {
       return fail(new EngineError('The request was not valid: ' + parsed.error.issues[0]?.message, 'InvalidArgument'));
     }
     try {
-      const timeout = method === 'fs.probe' ? 600_000 : 120_000;
+      const timeout = method === 'fs.probe' || method === 'compute.selftest' ? 600_000 : 120_000;
       return ok(await engine.call(method, parsed.data, timeout));
     } catch (err) {
       return fail(err);

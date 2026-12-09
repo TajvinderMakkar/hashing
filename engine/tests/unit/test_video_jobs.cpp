@@ -120,16 +120,22 @@ TEST_F(VideoJobs, VideoScanGroupsCopiesAndListsFrames) {
   // Groups through the RPC: the five copies, each positioned against the first.
   const auto g = ok("video.groups", {{"scope", {{"jobId", job.at("id")}}}});
   ASSERT_EQ(g.at("totalGroups"), 1);
+  // The first member is the reference (offset 0); which file that is depends on the order the
+  // parallel job finished them, so compare the trimmed copy with the source, not the reference.
   std::set<std::string> names;
-  int64_t trimmed_offset = 99;
-  for (const auto& m : g.at("groups")[0].at("members")) {
+  std::map<std::string, int64_t> offset;
+  const auto& members = g.at("groups")[0].at("members");
+  for (size_t k = 0; k < members.size(); ++k) {
+    const auto& m = members[k];
     const std::string p = m.at("path");
-    names.insert(p.substr(p.find_last_of('\\') + 1));
-    if (p.ends_with("trimmed.mp4") && m.contains("alignment") && m.at("alignment").is_object())
-      trimmed_offset = m.at("alignment").at("offsetSec");
+    const std::string name = p.substr(p.find_last_of('\\') + 1);
+    names.insert(name);
+    if (k == 0) offset[name] = 0;
+    else if (m.contains("alignment") && m.at("alignment").is_object()) offset[name] = m.at("alignment").at("offsetSec");
   }
   EXPECT_EQ(names, (std::set<std::string>{"src.mp4", "remux.mkv", "small.mp4", "trimmed.mp4", "वीडियो.mkv"}));
-  EXPECT_EQ(trimmed_offset, -3);  // the trimmed copy starts 3 s into the source
+  ASSERT_TRUE(offset.contains("trimmed.mp4") && offset.contains("src.mp4"));
+  EXPECT_EQ(offset["trimmed.mp4"] - offset["src.mp4"], -3);  // the trimmed copy starts 3 s into the source
   // A zero threshold still links the remux (identical decoded pictures).
   const auto strict = ok("video.groups", {{"scope", {{"jobId", job.at("id")}}}, {"maxDistance", 0}});
   EXPECT_GE(strict.at("totalFiles").get<int>(), 2);

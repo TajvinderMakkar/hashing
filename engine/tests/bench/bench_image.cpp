@@ -4,6 +4,7 @@
 
 #include <random>
 
+#include "hashvault/compute.h"
 #include "hashvault/image.h"
 #include "hashvault/similarity.h"
 #include "image_test_util.h"
@@ -136,3 +137,19 @@ void BM_DecodeJpeg1600(benchmark::State& st) {
 BENCHMARK(BM_DecodeJpeg1600)->Unit(benchmark::kMillisecond);
 
 }  // namespace
+
+// The hash stage alone (aHash, dHash, pHash, wHash from ready tiles), one image, one thread:
+// compared with decoding, this decides whether image hashing is worth sending to a GPU.
+void BM_TileHashesOneImage(benchmark::State& st) {
+  std::mt19937 rng(3);
+  std::vector<uint8_t> t8(64), t98(72), t32(1024), t64(4096);
+  for (auto* v : {&t8, &t98, &t32, &t64})
+    for (auto& b : *v) b = static_cast<uint8_t>(rng());
+  uint64_t out[4];
+  const hv::compute::TileBatch b{t8.data(), t98.data(), t32.data(), t64.data(), 1};
+  for (auto _ : st) {
+    hv::compute::perceptual_tiles_cpu(b, out);
+    benchmark::DoNotOptimize(out);
+  }
+}
+BENCHMARK(BM_TileHashesOneImage)->Unit(benchmark::kMicrosecond);

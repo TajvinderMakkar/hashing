@@ -1,6 +1,6 @@
 # HashVault — Architecture & Plan (Phase 0)
 
-Status: **Phases 0–4 complete** (engine, Electron app, image hashing, video hashing). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
+Status: **Phases 0–5 complete** (engine, Electron app, image hashing, video hashing, optional CUDA backend). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
 
 This document covers what is in the project folder, the full UI inventory, every place dummy data must be replaced, the toolchain, the architecture, the CPU/CUDA compute-backend design, and the phased plan. Decisions I made with sensible defaults are marked **[Decision]**. Questions that need an answer are in §14.
 
@@ -168,7 +168,7 @@ The sidebar links to these, but they are only `#anchors`. Each needs a new scree
 | Git | Yes | 2.55.0 | Commits | OK |
 | Python | Yes | 3.14.6 | Test-asset scripts | OK |
 | FFmpeg CLI | Yes (winget, Gyan 9.1 full) | 9.1 | **Generating test videos only** | OK. The engine links FFmpeg *libraries* from vcpkg (LGPL, shared DLLs), not this GPL CLI build. |
-| **CUDA Toolkit** | **No** | – | Building `hashvault_cuda.dll` | **Install CUDA Toolkit 13.5 Update 1** (latest per NVIDIA's release notes, Dec 2026) for Windows x86_64. You need these components: *CUDA → Development → Compiler (nvcc)*, *Runtime → Libraries (cudart)*, *Development → Libraries headers*, *Visual Studio Integration*. Skip the display driver (the installer no longer bundles it since 13.1, and this machine has no NVIDIA GPU). Needed by Phase 5; Phases 1–4 build with `HASHVAULT_ENABLE_CUDA=OFF` until then. |
+| **CUDA Toolkit** | **Yes (installed 2026-12-09, Phase 5)** | 13.5.79 | Building `hashvault_cuda.dll` | **Install CUDA Toolkit 13.5 Update 1** (latest per NVIDIA's release notes, Dec 2026) for Windows x86_64. You need these components: *CUDA → Development → Compiler (nvcc)*, *Runtime → Libraries (cudart)*, *Development → Libraries headers*, *Visual Studio Integration*. Skip the display driver (the installer no longer bundles it since 13.1, and this machine has no NVIDIA GPU). Needed by Phase 5; Phases 1–4 build with `HASHVAULT_ENABLE_CUDA=OFF` until then. |
 | NVIDIA driver / GPU | No (Intel Iris Xe) | – | – | Expected. CPU paths are fully tested here; GPU runs via the self-test on a GPU machine. |
 | Electron | npm | 45.6.1 (latest) | App | Installed by npm in Phase 2 |
 | electron-builder | npm | 26.18.0 | Installer | npm |
@@ -491,6 +491,43 @@ Each phase ends with: build, run tests, run the app, short summary to you, git c
 Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are store + UI work); PDF/DFXML reports in Phase 2; ZIP/ISO entries in Phase 1 (crypto over archive streams); PDQ in Phase 3.
 
 ## 15. Implementation notes (differences from the plan)
+
+### Phase 5: CUDA backend (2026-12-09)
+
+How to test on an NVIDIA machine, and what the self-test checks, is in [GPU_TESTING.md](GPU_TESTING.md).
+
+- **Toolkit:** CUDA 13.5 (13.5.79), installed with winget. The `cuda` preset builds `hashvault_cuda.dll` for sm_75, 80, 86, 87, 88, 89, 90, 100, 103, 107, 110, 120 and 121, plus PTX. The `cpu` preset builds without it, and the engine then reports "GPU acceleration is not included in this build."
+- **No `cudart64_13.dll`.** This differs from decision 16. Since CUDA 13.2, NVIDIA's "shared" runtime on Windows is a *hybrid* runtime: `cudart.lib` is built into the DLL and reaches the driver at run time. The DLL imports only Windows and VC runtime DLLs, so there is nothing to bundle.
+  - The ctest `EngineImportsNoCuda` runs `dumpbin` on two files:
+    - `hashvault_engine.exe` must import no CUDA or NVIDIA DLL;
+    - `hashvault_cuda.dll` must import no NVIDIA DLL.
+  - On this machine (no NVIDIA driver) the DLL loads and reports "No NVIDIA GPU found."
+- **Loading and fallback follow §8.2–8.3:**
+  - `LoadLibraryExW` searches only the DLL's own folder and System32.
+  - The ABI is versioned.
+  - Every call into the DLL is guarded by SEH.
+  - Before a GPU is enabled, it must pass a parity check against the CPU on 8 tiles.
+  - When memory runs out, the batch is halved.
+  - Any other failure redoes that batch on the CPU. A similarity search resumes from the first unfinished row, so no pair is reported twice.
+  - Sticky errors trigger one reset, then the GPU is disabled for the session.
+  - A fault-injecting `GpuApi` tests all of these paths.
+- **Identical results by construction.** The kernels call the same `__host__ __device__` functions in `hv_kernels_math.h` as the CPU.
+  - wHash was rewritten into an equivalent block form, so one GPU thread needs about 1 KB of local memory instead of 16 KB. A test checks it against the original.
+  - The DCT table has a host copy (`constexpr`) and a device copy (`__constant__`), both generated from one initializer.
+- **Routing (§8.4):**
+  - *Similarity pairs:* the GPU is used when n(n−1)/2 ≥ `pairsMinComparisons` and the GPU's brute force, divided by the measured speed-up, beats the CPU's estimated multi-index work. The defaults are 2×10⁸ and 20×; the self-test replaces them per device.
+  - *Image tiles:* the image scan stays on the CPU. Measured on this laptop: the four perceptual hashes take 2.8 µs per image (`BM_TileHashesOneImage`), against 11.6 ms to decode a 1600×1004 JPEG (`BM_DecodeJpeg1600`). That is about 0.02% of decode time, far under the 20% rule in §8.4. The batched kernel is kept and checked by the self-test, in case a future workload is hash-bound.
+  - *Video:* NVDEC is tried first when an NVIDIA GPU is active, then D3D11VA, then software.
+- **NVDEC copies frames to system memory.** It does not hash frames in device memory as §8.1 planned. Hashing is a small share of decode time, the frame hash stays byte-for-byte the same, and the DLL does not need to share FFmpeg's CUDA context.
+- **Other changes:**
+  - `HammingIndex::clusters` now orders groups by their smallest member. The order used to depend on parallel union order, on the CPU too.
+  - A Phase 4 test assumed which video becomes a group's reference. It now compares offsets between the trimmed copy and the source instead.
+- **New pieces:**
+  - The RPC methods `compute.status`, `compute.setMode`, `compute.selectDevice` and `compute.selftest`, with the `compute.changed` and `compute.selftestProgress` events.
+  - The `computeMode` and `computeCalibration` settings.
+  - The CLI command `gpu-selftest` (also `--gpu-selftest`).
+  - Settings → Compute: device list, CPU-only switch, self-test results.
+- **Not verified here:** the kernels, NVDEC and the calibration have not run on NVIDIA hardware. Run GPU_TESTING.md on a GPU machine before relying on them.
 
 ### Phase 4: video hashing (2026-12-09)
 

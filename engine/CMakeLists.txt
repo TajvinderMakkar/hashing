@@ -16,6 +16,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
 option(HASHVAULT_BUILD_TESTS "Build unit tests and benchmarks" ON)
 option(HASHVAULT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+option(HASHVAULT_ENABLE_CUDA "Build the optional CUDA backend (hashvault_cuda.dll); needs the CUDA Toolkit" ON)
 
 # ---------------- dependencies (vcpkg manifest) ----------------
 find_package(OpenSSL REQUIRED)
@@ -76,6 +77,7 @@ target_compile_options(hv_pdq PRIVATE /W0 /utf-8 /EHsc /guard:cf)  # third-party
 # ---------------- hashvault_core ----------------
 add_library(hashvault_core STATIC
   core/src/algorithms.cpp
+  core/src/compute.cpp
   core/src/error.cpp
   core/src/export.cpp
   core/src/file_hash.cpp
@@ -106,15 +108,17 @@ add_library(hashvault_core STATIC
   core/src/walker.cpp
 )
 target_include_directories(hashvault_core SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
-target_include_directories(hashvault_core PUBLIC core/include ${CMAKE_CURRENT_BINARY_DIR}/generated)
+# cuda/include holds only the plain-C ABI header: the core never sees CUDA headers or libraries.
+target_include_directories(hashvault_core PUBLIC core/include cuda/include ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(hashvault_core
   PUBLIC  hv_compile_options nlohmann_json::nlohmann_json
   PRIVATE OpenSSL::Crypto BLAKE3::blake3 xxHash::xxhash zlib-ng::zlib Crc32c::crc32c TBB::tbb
           unofficial::sqlite3::sqlite3 spdlog::spdlog LibArchive::LibArchive
           JPEG::JPEG PNG::PNG WebP::webp WebP::webpdemux TIFF::TIFF GIF::GIF heif hv_pdq
           ${FFMPEG_LIBRARIES}
-          secur32 shell32 ole32)
-target_compile_definitions(hashvault_core PRIVATE HV_CRC32C_VERSION="${Crc32c_VERSION}")
+          secur32 shell32 ole32 user32)
+target_compile_definitions(hashvault_core PRIVATE HV_CRC32C_VERSION="${Crc32c_VERSION}"
+  HV_CUDA_BUILT=$<BOOL:${HASHVAULT_ENABLE_CUDA}>)
 # AVX2 kernels: compiled for AVX2, called only after a CPUID check (scalar fallback otherwise).
 set_source_files_properties(core/src/image_simd_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 
@@ -142,6 +146,48 @@ endfunction()
 hv_copy_heif_plugins(hashvault_engine)
 install(FILES ${HV_HEIF_PLUGIN_FILES} DESTINATION .)
 
+# ---------------- hashvault_cuda (optional GPU backend, loaded at run time) ----------------
+# The engine never links it: hashvault_core loads it with LoadLibraryExW (compute.cpp), so the
+# engine runs on machines without an NVIDIA GPU or driver. It imports only cudart64_13.dll
+# (redistributable), which loads the driver lazily.
+if(HASHVAULT_ENABLE_CUDA)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES all)  # SASS for every supported GPU + PTX for the newest
+  endif()
+  set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  if(CUDAToolkit_VERSION_MAJOR LESS 13)
+    message(FATAL_ERROR "HashVault's GPU backend needs CUDA Toolkit 13.x (found ${CUDAToolkit_VERSION})")
+  endif()
+  execute_process(COMMAND "${CMAKE_CUDA_COMPILER}" --list-gpu-code OUTPUT_VARIABLE _hv_gpu_codes OUTPUT_STRIP_TRAILING_WHITESPACE)
+  string(REPLACE "\n" " " _hv_gpu_codes "${_hv_gpu_codes}")
+  message(STATUS "HashVault CUDA ${CUDAToolkit_VERSION}, GPU code: ${_hv_gpu_codes}")
+
+  add_library(hashvault_cuda SHARED cuda/src/hv_cuda.cu)
+  target_include_directories(hashvault_cuda PRIVATE core/include cuda/include)
+  target_link_libraries(hashvault_cuda PRIVATE CUDA::cudart)
+  target_compile_definitions(hashvault_cuda PRIVATE HV_CUDA_ARCH_LIST="${_hv_gpu_codes}" NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_options(hashvault_cuda PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:--Werror=all-warnings -Xcompiler=/W4,/WX,/utf-8,/guard:cf $<$<CONFIG:RelWithDebInfo>:-lineinfo>>)
+  target_link_options(hashvault_cuda PRIVATE /guard:cf /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+  # CUDA 13.2+ on Windows: "shared" links the hybrid runtime (cudart.lib), which is built into
+  # the DLL and reaches the driver at run time; nothing imports cudart64_13.dll, so it is not
+  # shipped. check_imports.cmake verifies the DLL imports no NVIDIA DLL.
+  set_target_properties(hashvault_cuda PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON
+    CUDA_RUNTIME_LIBRARY Shared)
+  function(hv_copy_cuda target)
+    add_dependencies(${target} hashvault_cuda)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:hashvault_cuda>" "$<TARGET_FILE_DIR:${target}>")
+  endfunction()
+  hv_copy_cuda(hashvault_engine)
+  install(TARGETS hashvault_cuda RUNTIME DESTINATION .)
+else()
+  function(hv_copy_cuda target)
+  endfunction()
+endif()
+
 # ---------------- tests ----------------
 if(HASHVAULT_BUILD_TESTS)
   enable_testing()
@@ -163,13 +209,24 @@ if(HASHVAULT_BUILD_TESTS)
     tests/unit/test_library.cpp
     tests/unit/test_rpc.cpp
     tests/unit/test_util.cpp
+    tests/unit/test_compute.cpp
   )
   target_include_directories(hashvault_tests PRIVATE tests/unit)
   target_link_libraries(hashvault_tests PRIVATE hashvault_core GTest::gtest GTest::gtest_main OpenSSL::Crypto JPEG::JPEG)
   target_compile_definitions(hashvault_tests PRIVATE
+    HV_CUDA_BUILT=$<BOOL:${HASHVAULT_ENABLE_CUDA}>
     HV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
     HV_BLAKE3_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/blake3_test_vectors.json")
   hv_copy_heif_plugins(hashvault_tests)
+  hv_copy_cuda(hashvault_tests)
+
+  # The engine must not import any CUDA DLL (ARCHITECTURE.md §8.2).
+  get_filename_component(_hv_linker_dir "${CMAKE_LINKER}" DIRECTORY)
+  find_program(HV_DUMPBIN dumpbin HINTS "${_hv_linker_dir}" REQUIRED)
+  add_test(NAME EngineImportsNoCuda
+    COMMAND ${CMAKE_COMMAND} -DDUMPBIN=${HV_DUMPBIN} -DEXE=$<TARGET_FILE:hashvault_engine>
+            -DCUDA_DLL=$<$<BOOL:${HASHVAULT_ENABLE_CUDA}>:$<TARGET_FILE:hashvault_cuda>>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_imports.cmake)
 
   find_package(benchmark CONFIG REQUIRED)
   add_executable(hashvault_bench tests/bench/bench_image.cpp tests/bench/bench_video.cpp tests/unit/image_test_util.cpp)
@@ -177,6 +234,7 @@ if(HASHVAULT_BUILD_TESTS)
   target_link_libraries(hashvault_bench PRIVATE hashvault_core benchmark::benchmark benchmark::benchmark_main JPEG::JPEG)
   target_compile_definitions(hashvault_bench PRIVATE HV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   hv_copy_heif_plugins(hashvault_bench)
+  hv_copy_cuda(hashvault_bench)
 
   include(GoogleTest)
   gtest_discover_tests(hashvault_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 600)

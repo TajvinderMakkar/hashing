@@ -10,6 +10,7 @@
 #include <cmath>
 #include <set>
 
+#include "hashvault/compute.h"
 #include "hashvault/error.h"
 #include "hashvault/export.h"
 #include "hashvault/image_analysis.h"
@@ -211,7 +212,43 @@ Service::Service(const ServiceConfig& cfg, RpcServer& rpc) : cfg_(cfg), rpc_(rpc
   jobs_ = std::make_unique<JobManager>(*store_, [this](const std::string& m, const json& p) { rpc_.notify(m, p); },
                                        cfg_.data_dir / L"thumbs");
   store_->audit(actor(), "engine.started", {{"version", cfg_.version}});
+  apply_compute_settings();
   register_methods();
+}
+
+// Settings: computeMode ("auto" | "cpu"); computeCalibration { "<device name>": thresholds }
+// written by the GPU self-test.
+void Service::apply_compute_settings() {
+  auto& router = compute::Router::global();
+  json s;
+  try {
+    s = store_->settings();
+  } catch (const std::exception&) {
+    return;
+  }
+  router.set_mode(s.value("computeMode", "auto") == "cpu" ? compute::Mode::Cpu : compute::Mode::Auto);
+  const json cal = s.value("computeCalibration", json::object());
+  const std::string dev = router.device_label();
+  if (router.gpu_active() && cal.is_object() && cal.contains(dev) && cal[dev].is_object()) {
+    const json& c = cal[dev];
+    auto t = router.thresholds();
+    if (c.contains("pairsMinComparisons") && c["pairsMinComparisons"].is_number())
+      t.pairs_min_comparisons = c["pairsMinComparisons"].get<double>();
+    if (c.contains("pairsGpuSpeedup") && c["pairsGpuSpeedup"].is_number()) t.pairs_gpu_speedup = c["pairsGpuSpeedup"].get<double>();
+    if (c.contains("tilesMinBatch"))
+      t.tiles_min_batch = c["tilesMinBatch"].is_number_unsigned() ? c["tilesMinBatch"].get<size_t>() : SIZE_MAX;
+    router.set_thresholds(t);
+    log::info("compute.calibration_applied", {{"device", dev}});
+  }
+}
+
+json Service::compute_status() {
+  json s = compute::Router::global().status();
+  json dec = json::array();
+  for (const auto& d : hw_decoders_in_use()) dec.push_back(d);
+  s["videoDecoders"] = dec;
+  s["nvdecBuiltIn"] = nvdec_built_in();
+  return s;
 }
 
 Service::~Service() {
@@ -234,16 +271,20 @@ json Service::engine_info() {
   json libs = json::array();
   for (const auto& [n, v] : crypto_library_versions()) libs.push_back({{"name", n}, {"version", v}});
   for (const auto& [n, v] : ffmpeg_versions()) libs.push_back({{"name", n}, {"version", v}});
+  const json cs = compute::Router::global().status();
+  json gpu = {{"available", cs["active"]}, {"included", cs["included"]}, {"reason", cs["reason"]}};
+  if (cs["active"].get<bool>()) gpu["name"] = cs["device"];
+  std::string decoders;
+  for (const auto& d : hw_decoders_in_use()) decoders += (decoders.empty() ? "" : ", ") + d;
   return {{"name", "HashVault Engine"},
           {"version", cfg_.version},
           {"protocolVersion", RpcServer::kProtocolVersion},
           {"pid", static_cast<int64_t>(::GetCurrentProcessId())},
           {"cpu", {{"brand", c.brand}, {"threads", c.logical_threads}, {"simd", simd_level_name()}, {"shaNi", c.sha_ni}}},
           {"device", cpu_device_label()},
-          {"gpu", {{"available", false}, {"included", false},
-                   {"reason", "GPU acceleration is not included in this build."}}},
+          {"gpu", gpu},
           {"libraries", libs},
-          {"videoHardwareDecode", hw_decode_available() ? "D3D11VA" : "none"},
+          {"videoHardwareDecode", decoders.empty() ? "none" : decoders},
           {"dataDir", path_to_utf8(cfg_.data_dir)},
           {"logFile", path_to_utf8(log::current_log_file())},
           {"network", "none"},
@@ -271,6 +312,61 @@ void Service::register_methods() {
     return json{{"ok", true}};
   });
   r.on("algorithms.list", [](const json&) { return algorithms_json(); });
+
+  // ---- compute (CPU / GPU) ----
+  r.on("compute.status", [this](const json&) { return compute_status(); });
+  r.on("compute.setMode", [this](const json& p) {
+    const std::string m = p.value("mode", "");
+    if (m != "auto" && m != "cpu") throw Error(ErrorCode::InvalidArgument, "mode must be \"auto\" or \"cpu\".");
+    compute::Router::global().set_mode(m == "cpu" ? compute::Mode::Cpu : compute::Mode::Auto);
+    store_->set_setting("computeMode", m);
+    store_->audit(actor(), "settings.computeMode", {{"value", m}});
+    apply_compute_settings();
+    json s = compute_status();
+    rpc_.notify("compute.changed", s);
+    return s;
+  });
+  r.on("compute.selectDevice", [this](const json& p) {
+    const int index = p.value("index", -1);
+    std::string why;
+    const bool ok = compute::Router::global().select_device(index, &why);
+    json s = compute_status();
+    rpc_.notify("compute.changed", s);
+    return json{{"ok", ok}, {"reason", why}, {"status", s}};
+  });
+  r.on("compute.selftest", [this](const json&) {
+    auto& router = compute::Router::global();
+    json rep = router.selftest([this](const std::string& step) { rpc_.notify("compute.selftestProgress", {{"step", step}}); });
+    rep["status"] = compute_status();  // same shape as compute.status (with video decoders)
+    rep["engineVersion"] = cfg_.version;
+    rep["cpu"] = cpu_info().brand;
+    rep["windows"] = windows_version();
+    rep["createdUtc"] = iso_utc(now_ms());
+    // Calibration is stored per device and applied at every start.
+    if (rep.value("gpuTested", false) && rep.value("passed", false) && rep.contains("calibration")) {
+      json all = store_->settings().value("computeCalibration", json::object());
+      if (!all.is_object()) all = json::object();
+      json c = rep["calibration"];
+      const std::string dev = c["device"].get<std::string>();
+      c.erase("device");
+      all[dev] = c;
+      store_->set_setting("computeCalibration", all);
+    }
+    const auto dir = cfg_.data_dir / L"reports";
+    std::filesystem::create_directories(dir);
+    std::string stamp = rep["createdUtc"].get<std::string>();
+    std::replace(stamp.begin(), stamp.end(), ':', '-');
+    const auto file = dir / path_from_utf8("gpu-selftest-" + stamp + ".json");
+    {
+      AtomicFileWriter w(file);
+      w.write(rep.dump(2));
+      w.commit();
+    }
+    rep["reportFile"] = path_to_utf8(file);
+    store_->audit(actor(), "compute.selftest", {{"passed", rep["passed"]}, {"gpuTested", rep["gpuTested"]}, {"file", rep["reportFile"]}});
+    rpc_.notify("compute.changed", compute_status());
+    return rep;
+  });
 
   // ---- quick operations ----
   r.on("hash.text", [](const json& p) {

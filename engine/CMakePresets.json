@@ -20,18 +20,34 @@
     },
     {
       "name": "cpu",
-      "displayName": "CPU-only build",
-      "inherits": "base"
+      "displayName": "CPU-only build (no CUDA Toolkit needed)",
+      "inherits": "base",
+      "cacheVariables": { "HASHVAULT_ENABLE_CUDA": "OFF" }
+    },
+    {
+      "name": "cuda",
+      "displayName": "Full build with the optional CUDA backend (CUDA Toolkit 13.x)",
+      "inherits": "base",
+      "cacheVariables": { "HASHVAULT_ENABLE_CUDA": "ON" }
     }
   ],
   "buildPresets": [
     { "name": "cpu-release", "configurePreset": "cpu", "configuration": "Release" },
-    { "name": "cpu-relwithdebinfo", "configurePreset": "cpu", "configuration": "RelWithDebInfo" }
+    { "name": "cpu-relwithdebinfo", "configurePreset": "cpu", "configuration": "RelWithDebInfo" },
+    { "name": "cuda-release", "configurePreset": "cuda", "configuration": "Release" },
+    { "name": "cuda-relwithdebinfo", "configurePreset": "cuda", "configuration": "RelWithDebInfo" }
   ],
   "testPresets": [
     {
       "name": "cpu-release",
       "configurePreset": "cpu",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 4 }
+    },
+    {
+      "name": "cuda-release",
+      "configurePreset": "cuda",
       "configuration": "Release",
       "output": { "outputOnFailure": true },
       "execution": { "jobs": 4 }

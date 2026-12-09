@@ -2,7 +2,7 @@
 
 HashVault is closed source. It uses the open-source components below; none of them is under the GPL.
 
-This file lists the native components shipped next to `hashvault_engine.exe` as of Phase 4. Phase 7 (packaging) will add:
+This file lists the native components shipped next to `hashvault_engine.exe` as of Phase 5. Phase 7 (packaging) will add:
 
 - the full licence texts, copied from `engine/vcpkg_installed/x64-windows-hv/share/<port>/copyright`, into the installer;
 - the Electron, Chromium and npm dependencies, whose notices are in `app/node_modules/electron/dist/LICENSES.chromium.html` and each package's `LICENSE` file.
@@ -23,6 +23,14 @@ What HashVault does to meet the LGPL:
 - **Unmodified source.** HashVault builds the libraries from unmodified upstream source using vcpkg (port versions are pinned in `engine/vcpkg.json` and the vcpkg baseline). The installer will include a written offer of that source and the build recipe.
 - **Licence texts.** The LGPL-2.1, LGPL-3.0 and GPL-3.0 texts are shipped with the installer (Phase 7).
 - **EULA compatibility.** The HashVault licence terms must allow modification of these libraries, and reverse engineering of HashVault for debugging such modifications, as LGPL-3.0 §4 and LGPL-2.1 §6 require. *This needs to be checked when the EULA is written.*
+
+## NVIDIA CUDA runtime (in hashvault_cuda.dll)
+
+| Component | Version | Licence | Shipped as |
+|---|---|---|---|
+| CUDA Runtime (cudart, hybrid) | 13.5 | NVIDIA CUDA Toolkit EULA (redistributable runtime library, Attachment A) | linked into `hashvault_cuda.dll` |
+
+`hashvault_cuda.dll` is optional: the CPU-only build does not contain it. The CUDA runtime is linked into it, as CUDA 13.2+ does on Windows. The NVIDIA driver (`nvcuda.dll`, plus `nvcuvid.dll` for NVDEC) belongs to the user's driver installation and is not shipped. FFmpeg's NVDEC support uses the MIT-licensed `nv-codec-headers` and loads the driver at run time. The installer must include the CUDA EULA's required notice (Phase 7).
 
 ## Permissive components
 

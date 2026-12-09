@@ -25,6 +25,48 @@ export interface EngineInfo {
   windowsUser: string;
 }
 
+export interface GpuDevice {
+  index: number;
+  name: string;
+  computeCapability: string;
+  memoryBytes: number;
+  multiprocessors: number;
+  clockMHz: number;
+  integrated: boolean;
+  display: boolean;
+  usable: boolean;
+  reason: string;
+  active: boolean;
+}
+
+export interface ComputeStatus {
+  included: boolean;
+  loaded: boolean;
+  mode: 'auto' | 'cpu';
+  active: boolean;
+  device: string;
+  reason: string;
+  driverVersion: string;
+  runtimeVersion: string;
+  build: string;
+  devices: GpuDevice[];
+  thresholds: { pairsMinComparisons: number; pairsGpuSpeedup: number; tilesMinBatch: number };
+  counters: { gpuOperations: number; cpuFallbacks: number; lastFallback: string };
+  videoDecoders: string[];
+  nvdecBuiltIn: boolean;
+}
+
+export interface SelftestReport {
+  status: ComputeStatus;
+  checks: { name: string; passed: boolean; detail: string }[];
+  timings: { operation: 'perceptual' | 'pairs'; size: number; cpuMs: number; gpuMs: number | null }[];
+  passed: boolean;
+  gpuTested: boolean;
+  summary: string;
+  reportFile: string;
+  createdUtc: string;
+}
+
 export interface LiveJob {
   jobId: number;
   displayId: string;

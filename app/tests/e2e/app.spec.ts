@@ -324,8 +324,31 @@ test('cases, batch jobs, reports, audit log and settings', async () => {
   await page.getByLabel('Name', { exact: true }).fill('Insp. R. Verma');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Insp. R. Verma').first()).toBeVisible();
-  await expect(page.getByText('GPU acceleration is not included in this build.')).toBeVisible();
   await shot('15-settings');
+});
+
+test('compute settings: GPU status, CPU-only switch and self-test', async () => {
+  await page.evaluate(() => (location.hash = '#/settings'));
+  const st = (await engine<any>('compute.status')).value;
+  // This machine: the CUDA build loads hashvault_cuda.dll and finds no NVIDIA GPU; a CPU-only
+  // build says so instead. Either way the reason is shown as given by the engine.
+  if (!st.active) await expect(page.getByText(st.reason, { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Video hardware decoding')).toBeVisible();
+  if (st.loaded) {
+    const mode = page.getByLabel('Use the GPU');
+    await mode.selectOption('cpu');
+    await expect.poll(async () => (await engine<any>('compute.status')).value.mode).toBe('cpu');
+    await expect.poll(async () => (await engine<any>('settings.get')).value.computeMode).toBe('cpu');
+    await mode.selectOption('auto');
+    await expect.poll(async () => (await engine<any>('compute.status')).value.mode).toBe('auto');
+  }
+  await page.getByRole('button', { name: 'Run GPU self-test' }).click();
+  const rep = page.getByTestId('selftest-report');
+  await expect(rep).toBeVisible({ timeout: 120_000 });
+  if (!st.active) await expect(rep.getByText('No GPU to test')).toBeVisible();
+  await expect(rep.getByRole('button', { name: 'Show report file' })).toBeVisible();
+  await page.getByRole('heading', { name: 'Compute' }).scrollIntoViewIfNeeded();
+  await shot('26-compute-settings');
 });
 
 test('PDF report and DFXML export write real files', async () => {

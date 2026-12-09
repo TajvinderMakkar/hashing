@@ -29,6 +29,8 @@ class Service {
  private:
   void register_methods();
   json engine_info();
+  json compute_status();
+  void apply_compute_settings();
   // Image records of a scope, cached until the store's image rows change.
   std::shared_ptr<const std::vector<ImageRecord>> image_records(const ImageScope& scope);
 

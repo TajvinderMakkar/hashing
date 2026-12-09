@@ -20,6 +20,7 @@ extern "C" {
 #include <thread>
 
 #include "hashvault/algorithms.h"
+#include "hashvault/compute.h"
 #include "hashvault/error.h"
 #include "hashvault/hv_kernels_math.h"
 #include "hashvault/image_analysis.h"
@@ -503,25 +504,38 @@ std::optional<DecodedImage> thumbnail_image(const AVFrame* f, int rotation) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Hardware decoding (D3D11VA). Frames are copied to system memory before hashing.
+// Hardware decoding: NVDEC (FFmpeg's CUDA hwaccel; only when the compute router has an
+// active NVIDIA GPU) or D3D11VA. Frames are copied to system memory before hashing, so the
+// hashes do not depend on the decoder (decoding is bit-exact by the codec specifications).
 
-enum AVPixelFormat pick_d3d11(AVCodecContext*, const enum AVPixelFormat* fmts) {
+enum AVPixelFormat pick_hw(AVCodecContext* c, const enum AVPixelFormat* fmts) {
+  const auto want = static_cast<enum AVPixelFormat>(reinterpret_cast<intptr_t>(c->opaque));
   for (const enum AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
-    if (*p == AV_PIX_FMT_D3D11) return *p;
+    if (*p == want) return *p;
   return fmts[0];  // falls back to software inside the decoder
 }
 
-bool try_hw(AVCodecContext* c, const AVCodec* dec) {
+bool is_hw_format(int f) { return f == AV_PIX_FMT_D3D11 || f == AV_PIX_FMT_CUDA; }
+
+bool try_hw(AVCodecContext* c, const AVCodec* dec, AVHWDeviceType type, AVPixelFormat fmt) {
   for (int i = 0;; ++i) {
     const AVCodecHWConfig* cfg = avcodec_get_hw_config(dec, i);
     if (!cfg) return false;
-    if (cfg->device_type == AV_HWDEVICE_TYPE_D3D11VA && (cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) break;
+    if (cfg->device_type == type && cfg->pix_fmt == fmt && (cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) break;
   }
   AVBufferRef* dev = nullptr;
-  if (av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) < 0) return false;
+  if (av_hwdevice_ctx_create(&dev, type, nullptr, nullptr, 0) < 0) return false;
   c->hw_device_ctx = dev;  // the codec context owns the reference
-  c->get_format = pick_d3d11;
+  c->opaque = reinterpret_cast<void*>(static_cast<intptr_t>(fmt));
+  c->get_format = pick_hw;
   return true;
+}
+
+// Returns the hardware decoder used ("NVDEC", "D3D11VA") or "" for software.
+std::string try_hw_decoders(AVCodecContext* c, const AVCodec* dec) {
+  if (compute::Router::global().gpu_active() && try_hw(c, dec, AV_HWDEVICE_TYPE_CUDA, AV_PIX_FMT_CUDA)) return "NVDEC";
+  if (try_hw(c, dec, AV_HWDEVICE_TYPE_D3D11VA, AV_PIX_FMT_D3D11)) return "D3D11VA";
+  return "";
 }
 
 std::string friendly_codec(const std::string& c) {
@@ -635,6 +649,26 @@ bool hw_decode_available() {
   return ok;
 }
 
+bool nvdec_built_in() {
+  init_ffmpeg();
+  for (AVCodecID id : {AV_CODEC_ID_H264, AV_CODEC_ID_HEVC}) {
+    const AVCodec* dec = avcodec_find_decoder(id);
+    if (!dec) return false;
+    bool found = false;
+    for (int i = 0; const AVCodecHWConfig* cfg = avcodec_get_hw_config(dec, i); ++i)
+      if (cfg->device_type == AV_HWDEVICE_TYPE_CUDA && cfg->pix_fmt == AV_PIX_FMT_CUDA) found = true;
+    if (!found) return false;
+  }
+  return true;
+}
+
+std::vector<std::string> hw_decoders_in_use() {
+  std::vector<std::string> v;
+  if (compute::Router::global().gpu_active() && nvdec_built_in()) v.push_back("NVDEC");
+  if (hw_decode_available()) v.push_back("D3D11VA");
+  return v;
+}
+
 VideoAnalysis analyze_video_file(const std::filesystem::path& path, const VideoOptions& opt, JobControl* ctl,
                                  const std::filesystem::path& thumbs_dir, const std::function<void(uint64_t)>& on_bytes) {
   auto in = open_input(path, ctl, &on_bytes);
@@ -663,7 +697,7 @@ VideoAnalysis analyze_video_file(const std::filesystem::path& path, const VideoO
   std::unique_ptr<AVCodecContext, CodecDeleter> dec;
   AVStream* vst = nullptr;
   int rotation = 0;
-  bool hw = false;
+  std::string hw;  // hardware decoder name, empty for software
   if (want_frames && vs >= 0) {
     vst = fmt->streams[vs];
     rotation = display_rotation(vst);
@@ -682,7 +716,7 @@ VideoAnalysis analyze_video_file(const std::filesystem::path& path, const VideoO
       const unsigned hwc = std::max(1u, std::thread::hardware_concurrency());
       // Jobs decode several files at once, so each decoder takes a share of the cores.
       dec->thread_count = opt.threads > 0 ? opt.threads : static_cast<int>(std::min(16u, std::max(2u, hwc / 4)));
-      if (opt.hw_decode) hw = try_hw(dec.get(), codec);
+      if (opt.hw_decode) hw = try_hw_decoders(dec.get(), codec);
       const bool key_only = opt.mode == SampleMode::Keyframes && !opt.fingerprint;
       if (key_only) dec->skip_frame = AVDISCARD_NONKEY;
       const int r = avcodec_open2(dec.get(), codec, nullptr);
@@ -691,7 +725,7 @@ VideoAnalysis analyze_video_file(const std::filesystem::path& path, const VideoO
                            "), so frames were not analysed.");
         dec.reset();
       } else {
-        va.decoder = std::string(codec->name) + (hw ? " (D3D11VA)" : " (software)");
+        va.decoder = std::string(codec->name) + (hw.empty() ? " (software)" : " (" + hw + ")");
       }
     }
   }
@@ -716,7 +750,7 @@ VideoAnalysis analyze_video_file(const std::filesystem::path& path, const VideoO
 
   auto process = [&](AVFrame* raw) {
     AVFrame* f = raw;
-    if (raw->format == AV_PIX_FMT_D3D11) {
+    if (is_hw_format(raw->format)) {
       av_frame_unref(sw.get());
       if (av_hwframe_transfer_data(sw.get(), raw, 0) < 0) {
         ++va.decode_errors;
@@ -913,7 +947,7 @@ VideoAnalysis analyze_video_file(const std::filesystem::path& path, const VideoO
                        ": parts of the video are damaged, so their frames may show artefacts.");
   if (va.frames_truncated)
     va.notes.push_back("Only the first " + std::to_string(kMaxStoredFrames) + " sampled frames were stored.");
-  if (hw) va.notes.push_back("Decoded with D3D11VA hardware acceleration.");
+  if (!hw.empty()) va.notes.push_back("Decoded with " + hw + " hardware acceleration.");
   return va;
 }
 

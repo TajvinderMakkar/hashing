@@ -127,7 +127,12 @@ bool looks_like_video(const std::filesystem::path& p);
 
 // FFmpeg library versions ("libavcodec 62.x.y" ...) and whether D3D11VA decoding is available.
 std::vector<std::pair<std::string, std::string>> ffmpeg_versions();
-bool hw_decode_available();
+bool hw_decode_available();  // D3D11VA device can be created
+// FFmpeg's H.264/HEVC/AV1 decoders offer the CUDA (NVDEC) hwaccel in this build. Whether it
+// runs depends on an NVIDIA GPU at run time.
+bool nvdec_built_in();
+// Hardware decoders the engine would use now, best first ("NVDEC", "D3D11VA").
+std::vector<std::string> hw_decoders_in_use();
 
 // ---- comparison over fingerprints (video_compare.cpp) ----
 

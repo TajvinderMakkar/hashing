@@ -8,6 +8,7 @@
 #include <mutex>
 #include <thread>
 
+#include "hashvault/text.h"
 #include "hashvault/win.h"
 
 namespace hv {
@@ -56,6 +57,25 @@ std::string simd_level_name() {
   if (c.avx2) return "AVX2";
   if (c.sse42) return "SSE4.2";
   return "scalar";
+}
+
+std::string windows_version() {
+  auto reg = [](const wchar_t* name) -> std::wstring {
+    wchar_t buf[256];
+    DWORD size = sizeof buf;
+    if (::RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", name, RRF_RT_REG_SZ, nullptr,
+                       buf, &size) != ERROR_SUCCESS)
+      return {};
+    return buf;
+  };
+  std::wstring product = reg(L"ProductName");
+  const std::wstring display = reg(L"DisplayVersion"), build = reg(L"CurrentBuild");
+  // Windows 11 still reports "Windows 10" in ProductName; the build number tells them apart.
+  if (!build.empty() && std::stoul(build) >= 22000 && product.rfind(L"Windows 10", 0) == 0) product.replace(8, 2, L"11");
+  std::wstring s = product.empty() ? L"Windows" : product;
+  if (!display.empty()) s += L" " + display;
+  if (!build.empty()) s += L" (build " + build + L")";
+  return wide_to_utf8(s);
 }
 
 std::string cpu_device_label() {

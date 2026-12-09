@@ -163,6 +163,10 @@ export const engineMethods = {
     .strict()
     .refine((o) => (o.path === undefined) !== (o.hash === undefined), 'Give exactly one of path or hash.'),
   'video.compareTimeline': z.object({ a: videoSide, b: videoSide, maxDistance: videoDistance.optional() }).strict(),
+  'compute.status': empty,
+  'compute.setMode': z.object({ mode: z.enum(['auto', 'cpu']) }).strict(),
+  'compute.selectDevice': z.object({ index: z.number().int().min(0).max(7) }).strict(),
+  'compute.selftest': empty,
 } as const;
 export type EngineMethod = keyof typeof engineMethods;
 

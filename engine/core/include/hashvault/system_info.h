@@ -16,6 +16,7 @@ struct CpuInfo {
 const CpuInfo& cpu_info();
 std::string simd_level_name();                 // "AVX-512", "AVX2", "SSE4.2" or "scalar"
 std::string cpu_device_label();                // "CPU · AVX2 · 12 threads"
+std::string windows_version();                 // "Windows 11 Home Single Language 25H2 (build 26200)"
 
 // CPU time used by this process as a percentage of total machine capacity since the
 // previous call (0..100).

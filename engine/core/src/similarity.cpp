@@ -9,6 +9,7 @@
 #include <mutex>
 #include <numeric>
 
+#include "hashvault/compute.h"
 #include "hashvault/error.h"
 
 namespace hv {
@@ -108,13 +109,24 @@ int HammingIndex::distance(size_t i, const uint64_t* q) const {
   return d;
 }
 
-bool HammingIndex::uses_index(int max_dist) const {
+uint64_t HammingIndex::probes_per_query(int max_dist) const {
   const int s = max_dist / chunks_;
-  if (s >= 16) return false;
+  if (s >= 16) return UINT64_MAX;
   uint64_t probes = 0;
   for (int k = 0; k <= s; ++k) probes += binom16(k);
-  probes *= static_cast<uint64_t>(chunks_);
-  return probes * 4 < n_;
+  return probes * static_cast<uint64_t>(chunks_);
+}
+
+bool HammingIndex::uses_index(int max_dist) const {
+  const uint64_t probes = probes_per_query(max_dist);
+  return probes != UINT64_MAX && probes * 4 < n_;
+}
+
+double HammingIndex::cpu_pair_work(int max_dist) const {
+  const double n = static_cast<double>(n_);
+  if (!uses_index(max_dist)) return n * (n - 1) / 2.0;
+  // Each probe visits one bucket holding about n / 65536 entries.
+  return n * static_cast<double>(probes_per_query(max_dist)) * (1.0 + n / 65536.0);
 }
 
 template <class Fn>
@@ -152,13 +164,28 @@ std::vector<HammingIndex::Hit> HammingIndex::query(const uint64_t* q, int max_di
 
 void HammingIndex::pairs(int max_dist, const std::function<void(size_t, size_t, int)>& fn, JobControl* ctl) const {
   if (max_dist < 0 || n_ < 2) return;
-  const bool indexed = uses_index(max_dist);
+  compute::Router::global().pairs(*this, max_dist, fn, ctl);
+}
+
+void HammingIndex::pairs_cpu(int max_dist, const std::function<void(size_t, size_t, int)>& fn, JobControl* ctl,
+                             size_t row_begin) const {
+  pairs_impl(max_dist, uses_index(max_dist), fn, ctl, row_begin);
+}
+
+void HammingIndex::pairs_linear(int max_dist, const std::function<void(size_t, size_t, int)>& fn, JobControl* ctl,
+                                size_t row_begin) const {
+  pairs_impl(max_dist, false, fn, ctl, row_begin);
+}
+
+void HammingIndex::pairs_impl(int max_dist, bool indexed, const std::function<void(size_t, size_t, int)>& fn,
+                              JobControl* ctl, size_t row_begin) const {
+  if (max_dist < 0 || n_ < 2 || row_begin >= n_) return;
   struct Local {
     std::vector<uint32_t> stamp;
     uint32_t epoch = 0;
   };
   tbb::enumerable_thread_specific<Local> locals([&] { return Local{std::vector<uint32_t>(indexed ? n_ : 0, 0), 0}; });
-  tbb::parallel_for(tbb::blocked_range<size_t>(0, n_, 256), [&](const tbb::blocked_range<size_t>& r) {
+  tbb::parallel_for(tbb::blocked_range<size_t>(row_begin, n_, 256), [&](const tbb::blocked_range<size_t>& r) {
     if (ctl) ctl->checkpoint();
     Local& L = locals.local();
     for (size_t i = r.begin(); i < r.end(); ++i) {
@@ -211,6 +238,9 @@ std::vector<std::vector<size_t>> HammingIndex::clusters(int max_dist, JobControl
   std::vector<std::vector<size_t>> out;
   for (auto& [root, members] : groups)
     if (members.size() >= 2) out.push_back(std::move(members));
+  // Roots depend on the order unions ran in (parallel, CPU or GPU): order groups by their
+  // smallest member so the result is deterministic.
+  std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.front() < b.front(); });
   return out;
 }
 

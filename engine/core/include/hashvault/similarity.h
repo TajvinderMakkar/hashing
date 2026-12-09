@@ -46,7 +46,16 @@ class HammingIndex {
   // Every stored hash within max_dist of q, nearest first (ties by index).
   std::vector<Hit> query(const uint64_t* q, int max_dist) const;
   // Calls fn(i, j, d) for every pair i < j within max_dist. Runs in parallel; fn must be thread-safe.
+  // Routed through compute::Router: large brute-force searches may run on the GPU.
   void pairs(int max_dist, const std::function<void(size_t, size_t, int)>& fn, JobControl* ctl = nullptr) const;
+  // CPU only, for rows i >= row_begin (multi-index or linear scan, whichever is cheaper).
+  void pairs_cpu(int max_dist, const std::function<void(size_t, size_t, int)>& fn, JobControl* ctl = nullptr,
+                 size_t row_begin = 0) const;
+  // CPU linear scan, for rows i >= row_begin (benchmarks and calibration).
+  void pairs_linear(int max_dist, const std::function<void(size_t, size_t, int)>& fn, JobControl* ctl,
+                    size_t row_begin) const;
+  // Estimated hash comparisons pairs_cpu needs (for routing).
+  double cpu_pair_work(int max_dist) const;
   // Connected components of the "within max_dist" graph (single linkage), each sorted, size >= 2.
   std::vector<std::vector<size_t>> clusters(int max_dist, JobControl* ctl = nullptr) const;
 
@@ -54,6 +63,9 @@ class HammingIndex {
   bool uses_index(int max_dist) const;
 
  private:
+  void pairs_impl(int max_dist, bool indexed, const std::function<void(size_t, size_t, int)>& fn, JobControl* ctl,
+                  size_t row_begin) const;
+  uint64_t probes_per_query(int max_dist) const;
   template <class Fn>
   void candidates(const uint64_t* q, int max_dist, std::vector<uint32_t>& stamp, uint32_t epoch, Fn&& fn) const;
   uint16_t chunk(const uint64_t* h, int c) const { return static_cast<uint16_t>(h[c / 4] >> (16 * (3 - c % 4))); }

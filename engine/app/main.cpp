@@ -3,6 +3,7 @@
 //   hashvault_engine hash <paths...> -a sha256,md5  hash files/folders (sha256sum-style output)
 //   hashvault_engine check <file> <expected>       verify one file against a hash
 //   hashvault_engine verify <checksum-file>        verify files listed in a checksum file
+//   hashvault_engine gpu-selftest [--report f]     NVIDIA GPU check, parity and speed (also --gpu-selftest)
 //   hashvault_engine algorithms | version
 #include <CLI/CLI.hpp>
 
@@ -12,8 +13,11 @@
 #include <mutex>
 #include <thread>
 
+#include "hashvault/compute.h"
 #include "hashvault/error.h"
+#include "hashvault/export.h"
 #include "hashvault/file_hash.h"
+#include "hashvault/system_info.h"
 #include "hashvault/log.h"
 #include "hashvault/manifest.h"
 #include "hashvault/rpc.h"
@@ -157,6 +161,50 @@ int cmd_verify(const std::string& manifest_file, const std::string& base_dir, co
   return (bad || missing) ? 1 : 0;
 }
 
+// Prints a readable report and writes the full JSON report (to send back from a GPU machine).
+// Exit code: 0 passed (or no GPU to test), 1 a GPU check failed.
+int cmd_gpu_selftest(std::string report_file) {
+  auto& router = compute::Router::global();
+  nlohmann::json rep = router.selftest([](const std::string& s) { err("  " + s + "...\n"); });
+  rep["engineVersion"] = HV_VERSION_STRING;
+  rep["cpu"] = cpu_info().brand;
+  rep["windows"] = windows_version();
+  rep["createdUtc"] = iso_utc(now_ms());
+  const auto& st = rep["status"];
+  std::string o = "HashVault GPU self-test (engine " HV_VERSION_STRING ")\n";
+  o += "  Windows:        " + rep["windows"].get<std::string>() + "\n";
+  o += "  CPU:            " + rep["cpu"].get<std::string>() + "\n";
+  o += "  GPU component:  " + (st["loaded"].get<bool>() ? st["build"].get<std::string>() : std::string("not loaded")) + "\n";
+  o += "  NVIDIA driver:  " + st["driverVersion"].get<std::string>() + " (CUDA runtime " + st["runtimeVersion"].get<std::string>() + ")\n";
+  for (const auto& d : st["devices"])
+    o += "  Device " + std::to_string(d["index"].get<int>()) + ":       " + d["name"].get<std::string>() + ", compute capability " +
+         d["computeCapability"].get<std::string>() + ", " + std::to_string(d["memoryBytes"].get<uint64_t>() >> 20) + " MiB" +
+         (d["usable"].get<bool>() ? "" : " (not usable: " + d["reason"].get<std::string>() + ")") + "\n";
+  o += "  In use:         " + st["device"].get<std::string>() +
+       (st["reason"].get<std::string>().empty() ? "" : " (" + st["reason"].get<std::string>() + ")") + "\n";
+  for (const auto& c : rep["checks"])
+    o += std::string("  [") + (c["passed"].get<bool>() ? "PASS" : "FAIL") + "] " + c["name"].get<std::string>() + ": " +
+         c["detail"].get<std::string>() + "\n";
+  for (const auto& t : rep["timings"])
+    o += "  speed  " + t["operation"].get<std::string>() + " n=" + std::to_string(t["size"].get<size_t>()) + ": CPU " +
+         std::to_string(static_cast<int>(t["cpuMs"].get<double>() + 0.5)) + " ms, GPU " +
+         (t["gpuMs"].is_null() ? std::string("failed") : std::to_string(static_cast<int>(t["gpuMs"].get<double>() + 0.5)) + " ms") + "\n";
+  o += "  Result:         " + rep["summary"].get<std::string>() + "\n";
+  if (report_file.empty()) {
+    std::string stamp = rep["createdUtc"].get<std::string>();
+    std::replace(stamp.begin(), stamp.end(), ':', '-');
+    report_file = "hashvault-gpu-selftest-" + stamp + ".json";
+  }
+  {
+    AtomicFileWriter w(path_from_utf8(report_file));
+    w.write(rep.dump(2));
+    w.commit();
+  }
+  o += "  Report written: " + report_file + "\n";
+  out(o);
+  return rep["passed"].get<bool>() ? 0 : 1;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** wargv) {
@@ -201,6 +249,13 @@ int wmain(int argc, wchar_t** wargv) {
   verify->add_option("--base-dir", v_base, "Folder the listed paths are relative to (default: the checksum file's folder)");
   verify->add_option("-a,--algorithm", v_algo, "Algorithm, if it cannot be detected");
 
+  auto* selftest = app.add_subcommand("gpu-selftest", "Check the NVIDIA GPU: detection, CPU/GPU parity, speed; writes a report");
+  std::string s_report;
+  bool selftest_flag = false;
+  // A global option, so it works both after "gpu-selftest" (fallthrough) and with --gpu-selftest.
+  app.add_option("--report", s_report, "GPU self-test report file (default: hashvault-gpu-selftest-<time>.json here)");
+  app.add_flag("--gpu-selftest", selftest_flag, "Same as the gpu-selftest command");
+
   auto* algos = app.add_subcommand("algorithms", "List supported algorithms");
   auto* version = app.add_subcommand("version", "Print version and library information");
 
@@ -217,6 +272,7 @@ int wmain(int argc, wchar_t** wargv) {
     if (*hash) return cmd_hash(h_inputs, h_algos, !h_norec, h_inc, h_exc, h_json);
     if (*check) return cmd_check(c_file, c_hash, c_algo);
     if (*verify) return cmd_verify(v_file, v_base, v_algo);
+    if (*selftest || selftest_flag) return cmd_gpu_selftest(s_report);
     if (*algos) {
       for (const auto& a : hv::all_algorithms())
         out(std::string(a.key) + "\t" + std::string(a.name) + "\t" + std::to_string(a.bits) + " bits" +
