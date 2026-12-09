@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "hashvault-engine",
+  "version": "0.1.0",
+  "builtin-baseline": "a06f181f28277b10436c3d239af078d6d0c1bc32",
+  "dependencies": [
+    "openssl",
+    { "name": "blake3", "features": [ "tbb" ] },
+    "xxhash",
+    "zlib-ng",
+    "crc32c",
+    "tbb",
+    { "name": "sqlite3", "features": [ "omit-load-extension" ] },
+    "nlohmann-json",
+    "spdlog",
+    "cli11",
+    { "name": "libarchive", "default-features": false, "features": [ "bzip2", "lzma", "zstd" ] }
+  ],
+  "features": {
+    "tests": {
+      "description": "Unit tests and benchmarks",
+      "dependencies": [ "gtest", "benchmark" ]
+    }
+  },
+  "default-features": [ "tests" ]
+}

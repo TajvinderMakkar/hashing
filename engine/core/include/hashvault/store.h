@@ -1,0 +1,155 @@
+#pragma once
+// Persistent state: settings, cases, jobs, result items, digest index, rehash cache and a
+// hash-chained audit log. One SQLite database owned by the engine process.
+//
+// Writes run on a single writer thread and are committed in batches (at most ~100 ms
+// apart), so recording thousands of small files does not cost one fsync each.
+// Reads use a separate WAL connection and see committed data; call flush() when a
+// reader must observe everything queued so far (e.g. before reporting a job complete).
+#include <nlohmann/json.hpp>
+
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "hashvault/algorithms.h"
+
+namespace hv {
+
+using json = nlohmann::json;
+
+int64_t now_ms();  // Unix epoch milliseconds, UTC
+
+namespace sql {
+class Db;
+}
+
+struct JobRow {
+  int64_t id = 0;
+  std::string display_id;      // "JOB-2026-0007"
+  std::string kind;            // file_hash, verify_expected, verify_manifest, compare
+  std::string state;           // queued, running, paused, completed, cancelled, failed, interrupted
+  std::optional<int64_t> case_id;
+  json params = json::object();
+  int64_t created_utc = 0;
+  std::optional<int64_t> started_utc, finished_utc;
+  int64_t files_total = 0, bytes_total = 0, files_done = 0, bytes_done = 0, files_failed = 0, mismatches = 0;
+  std::string device;          // e.g. "CPU · AVX2 · 12 threads"
+  json summary = json::object();
+  std::string error;
+};
+
+struct ItemRow {
+  int64_t id = 0;
+  int64_t job_id = 0;
+  int64_t seq = 0;
+  std::string kind;            // file, archive, manifest_entry, compare_pair
+  std::string path;            // UTF-8
+  std::string rel;             // relative path (folders / manifests)
+  std::optional<int64_t> size, mtime;
+  std::string status;          // ok, match, mismatch, changed, missing, new, error, cancelled
+  std::string error;
+  bool cached = false;
+  double seconds = 0;
+  int64_t finished_utc = 0;
+  json digests = json::object();   // { "sha256": "..." }
+  json detail = nullptr;           // piecewise, archive entries, expected values, previous record...
+  std::string ack_by;
+  std::optional<int64_t> ack_utc;
+};
+
+struct PriorRecord {
+  std::string value;
+  std::optional<int64_t> size, mtime;
+  std::string job_display_id;
+  int64_t finished_utc = 0;
+};
+
+class Store {
+ public:
+  explicit Store(const std::filesystem::path& db_file);
+  ~Store();
+  Store(const Store&) = delete;
+  Store& operator=(const Store&) = delete;
+
+  // Settings (JSON values).
+  json settings();
+  void set_setting(const std::string& key, const json& value);
+
+  // Cases.
+  json list_cases(bool include_archived);
+  int64_t create_case(const std::string& code, const std::string& title);
+  void update_case(int64_t id, const std::string& title, bool archived);
+
+  // Jobs.
+  JobRow create_job(const std::string& kind, const json& params, std::optional<int64_t> case_id);
+  void save_job(const JobRow& j);  // async
+  std::optional<JobRow> job(int64_t id);
+  std::optional<JobRow> job_by_display_id(const std::string& display_id);
+  std::vector<JobRow> jobs(int limit, int offset, const std::string& state_filter, std::optional<int64_t> case_id);
+  int64_t count_jobs(const std::string& state_filter, std::optional<int64_t> case_id);
+  void delete_job(int64_t id);
+  int mark_interrupted_jobs();  // running/paused/queued at startup -> interrupted
+
+  // Items.
+  void add_item(ItemRow item);  // async; item.id is assigned by the database
+  struct ItemPage {
+    std::vector<ItemRow> items;
+    int64_t total = 0;
+  };
+  ItemPage items(int64_t job_id, int64_t offset, int limit, const std::string& status_filter);
+  std::optional<ItemRow> item(int64_t id);
+  std::vector<std::string> finished_paths(int64_t job_id);  // for resuming interrupted jobs
+  std::optional<PriorRecord> prior_digest(const std::string& path, Algo a, int64_t exclude_job_id);
+  bool acknowledge(int64_t item_id, const std::string& by);
+  // Items whose digest equals `value` (any algorithm), newest first.
+  std::vector<ItemRow> find_by_digest(const std::string& value, int limit);
+
+  // Rehash cache keyed by canonical path + size + modified time.
+  std::optional<std::string> cache_get(const std::string& path, uint64_t size, int64_t mtime, Algo a);
+  void cache_put(const std::string& path, uint64_t size, int64_t mtime, const std::vector<std::pair<Algo, std::string>>& d);
+  int64_t clear_cache();
+
+  // Dashboard metrics since a point in time (client's local midnight).
+  json stats(int64_t since_utc_ms);
+
+  // Audit log: each entry's hash = SHA-256(prev_hash || canonical JSON of the entry).
+  void audit(const std::string& actor, const std::string& action, const json& details);  // async
+  json audit_page(int64_t offset, int limit);
+  json verify_audit_chain();
+
+  void flush();  // blocks until every queued write is committed
+
+ private:
+  using Op = std::function<void(sql::Db&)>;
+  void enqueue(Op op);
+  template <class R>
+  R run_sync(std::function<R(sql::Db&)> fn);
+  void writer_loop();
+  void migrate(sql::Db& db);
+  ItemRow read_item_row(void* stmt);
+
+  std::filesystem::path file_;
+  std::unique_ptr<sql::Db> writer_db_;
+  std::unique_ptr<sql::Db> reader_db_;
+  std::mutex reader_m_;
+
+  std::mutex q_m_;
+  std::condition_variable q_cv_, idle_cv_;
+  std::deque<Op> queue_;
+  std::vector<std::function<void(std::exception_ptr)>> after_commit_;  // writer thread only
+  bool busy_ = false;
+  bool stop_ = false;
+  std::thread writer_;
+};
+
+}  // namespace hv
