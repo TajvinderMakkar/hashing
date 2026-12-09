@@ -17,7 +17,31 @@ int64_t now_ms() {
 
 namespace {
 
-constexpr int kSchemaVersion = 1;
+constexpr int kSchemaVersion = 2;
+
+// v2: hash libraries. Digests are stored as raw bytes; (value, algo) leads the key so a
+// lookup is one index seek even with hundreds of millions of NSRL rows.
+constexpr const char* kSchemaV2 = R"sql(
+CREATE TABLE hash_sets(
+  id             INTEGER PRIMARY KEY,
+  name           TEXT NOT NULL,
+  classification TEXT NOT NULL CHECK(classification IN ('known_good','known_bad','unknown')),
+  source         TEXT NOT NULL,
+  format         TEXT NOT NULL,
+  algorithms     TEXT NOT NULL DEFAULT '[]',
+  entries        INTEGER NOT NULL DEFAULT 0,
+  imported_utc   INTEGER NOT NULL,
+  job_id         INTEGER,
+  complete       INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE known_hashes(
+  value  BLOB NOT NULL,
+  algo   TEXT NOT NULL,
+  set_id INTEGER NOT NULL REFERENCES hash_sets(id) ON DELETE CASCADE,
+  name   TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(value, algo, set_id)
+) WITHOUT ROWID;
+)sql";
 
 constexpr const char* kSchemaV1 = R"sql(
 CREATE TABLE settings(
@@ -216,6 +240,27 @@ void Store::migrate(sql::Db& db) {
     db.exec("PRAGMA user_version = 1");
     t.commit();
   }
+  if (ver < 2) {
+    sql::Transaction t(db);
+    db.exec(kSchemaV2);
+    db.exec("PRAGMA user_version = 2");
+    t.commit();
+  }
+  // Imports that never finished (engine crashed or was killed) leave partial sets behind.
+  // (Checked first: the delete scans the whole known_hashes table.)
+  bool partial = false;
+  {
+    sql::Stmt q(db, "SELECT 1 FROM hash_sets WHERE complete=0 LIMIT 1");
+    partial = q.step();
+  }
+  if (partial) {
+    sql::Transaction t(db);
+    db.exec("DELETE FROM hash_sets WHERE complete=0");  // cascades to known_hashes
+    t.commit();
+  }
+  sql::Stmt c(db, "SELECT COUNT(*) FROM hash_sets WHERE complete=1");
+  c.step();
+  complete_sets_ = c.i64(0);
 }
 
 void Store::writer_loop() {
@@ -565,6 +610,88 @@ int64_t Store::clear_cache() {
     db.exec("DELETE FROM file_cache");
     return static_cast<int64_t>(db.changes());
   });
+}
+
+// ---------------- hash libraries ----------------
+int64_t Store::create_hash_set(const std::string& name, const std::string& classification, const std::string& source,
+                               const std::string& format, int64_t job_id) {
+  return run_sync<int64_t>([=](sql::Db& db) {
+    sql::Stmt s(db,
+                "INSERT INTO hash_sets(name,classification,source,format,imported_utc,job_id) VALUES(?1,?2,?3,?4,?5,?6)");
+    s.bind(1, name).bind(2, classification).bind(3, source).bind(4, format).bind(5, now_ms()).bind(6, job_id).run();
+    return db.last_insert_id();
+  });
+}
+
+int64_t Store::add_known_hashes(int64_t set_id, const std::vector<KnownHash>& rows) {
+  // Runs as one write operation so a chunk is committed as a whole.
+  return run_sync<int64_t>([set_id, &rows](sql::Db& db) {
+    sql::Stmt s(db, "INSERT OR IGNORE INTO known_hashes(value,algo,set_id,name) VALUES(?1,?2,?3,?4)");
+    int64_t added = 0;
+    for (const auto& r : rows) {
+      s.bind_blob(1, r.value.data(), r.value.size()).bind(2, std::string(algo_info(r.algo).key)).bind(3, set_id).bind(4, r.name);
+      s.run();
+      added += db.changes();
+    }
+    return added;
+  });
+}
+
+void Store::finish_hash_set(int64_t set_id, int64_t entries, const std::vector<Algo>& algos) {
+  json a = json::array();
+  for (Algo x : algos) a.push_back(std::string(algo_info(x).key));
+  run_sync<void>([=, as = a.dump()](sql::Db& db) {
+    sql::Stmt s(db, "UPDATE hash_sets SET complete=1, entries=?2, algorithms=?3 WHERE id=?1");
+    s.bind(1, set_id).bind(2, entries).bind(3, as).run();
+  });
+  ++complete_sets_;
+}
+
+void Store::delete_hash_set(int64_t set_id) {
+  const bool was_complete = run_sync<bool>([set_id](sql::Db& db) {
+    sql::Stmt q(db, "SELECT complete FROM hash_sets WHERE id=?1");
+    q.bind(1, set_id);
+    if (!q.step()) throw Error(ErrorCode::NotFound, "Hash library not found.");
+    const bool complete = q.i64(0) != 0;
+    q.reset();
+    // known_hashes rows go with it (ON DELETE CASCADE, foreign keys are enabled per connection).
+    sql::Stmt d(db, "DELETE FROM hash_sets WHERE id=?1");
+    d.bind(1, set_id).run();
+    return complete;
+  });
+  if (was_complete) --complete_sets_;
+}
+
+json Store::list_hash_sets() {
+  flush();
+  std::lock_guard lk(reader_m_);
+  sql::Stmt s(*reader_db_,
+              "SELECT id,name,classification,source,format,algorithms,entries,imported_utc,job_id FROM hash_sets "
+              "WHERE complete=1 ORDER BY imported_utc DESC");
+  json out = json::array();
+  while (s.step())
+    out.push_back({{"id", s.i64(0)},
+                   {"name", s.text(1)},
+                   {"classification", s.text(2)},
+                   {"source", s.text(3)},
+                   {"format", s.text(4)},
+                   {"algorithms", parse_json(s.text(5), json::array())},
+                   {"entries", s.i64(6)},
+                   {"importedUtc", s.i64(7)},
+                   {"jobId", s.is_null(8) ? json(nullptr) : json(s.i64(8))}});
+  return out;
+}
+
+std::vector<KnownHit> Store::known_lookup(Algo a, const std::vector<uint8_t>& value) {
+  std::vector<KnownHit> out;
+  if (!has_hash_sets() || value.empty()) return out;
+  std::lock_guard lk(reader_m_);
+  sql::Stmt s(*reader_db_,
+              "SELECT k.set_id, h.name, h.classification, k.name FROM known_hashes k JOIN hash_sets h ON h.id=k.set_id "
+              "WHERE k.value=?1 AND k.algo=?2 AND h.complete=1 ORDER BY h.classification='known_bad' DESC, h.id");
+  s.bind_blob(1, value.data(), value.size()).bind(2, std::string(algo_info(a).key));
+  while (s.step()) out.push_back({s.i64(0), s.text(1), s.text(2), a, s.text(3)});
+  return out;
 }
 
 // ---------------- stats ----------------

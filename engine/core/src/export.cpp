@@ -119,6 +119,26 @@ std::string gnu_line(const std::string& hex, std::string name) {
 
 }  // namespace
 
+// XML 1.0 text: escape markup, drop characters XML cannot represent.
+std::string xml_escape(std::string_view s) {
+  std::string o;
+  o.reserve(s.size());
+  for (char ch : s) {
+    const auto c = static_cast<unsigned char>(ch);
+    switch (ch) {
+      case '&': o += "&amp;"; break;
+      case '<': o += "&lt;"; break;
+      case '>': o += "&gt;"; break;
+      case '"': o += "&quot;"; break;
+      case '\'': o += "&apos;"; break;
+      default:
+        if (c < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') o += "\xEF\xBF\xBD";  // U+FFFD
+        else o += ch;
+    }
+  }
+  return o;
+}
+
 json export_job(Store& store, const ExportRequest& req, const std::string& engine_version) {
   store.flush();
   const auto job = store.job(req.job_id);
@@ -190,6 +210,40 @@ json export_job(Store& store, const ExportRequest& req, const std::string& engin
       w.write(gnu_line(hex, wide_to_utf8(name)));
       ++count;
     });
+    w.commit();
+    result["skipped"] = skipped;
+  } else if (req.format == "dfxml") {
+    // Digital Forensics XML (DFXML 1.x): one <fileobject> per hashed file, readable by
+    // other forensic tools (e.g. the DFXML Python tools, hashdeep -d output consumers).
+    AtomicFileWriter w(req.output);
+    w.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    w.write("<dfxml xmlns=\"http://www.forensicswiki.org/wiki/Category:Digital_Forensics_XML\" "
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" version=\"1.2.0\">\n");
+    w.write("  <metadata>\n    <dc:type>Hash List</dc:type>\n  </metadata>\n");
+    w.write("  <creator version=\"1.0\">\n    <program>HashVault</program>\n    <version>" + xml_escape(engine_version) +
+            "</version>\n    <execution_environment>\n      <start_time>" +
+            iso_utc(job->started_utc.value_or(job->created_utc)) + "</start_time>\n    </execution_environment>\n");
+    w.write("    <hashvault_job>" + xml_escape(job->display_id) + "</hashvault_job>\n  </creator>\n");
+    int64_t skipped = 0;
+    for_each_item(store, job->id, [&](const ItemRow& it) {
+      if (it.digests.empty()) {
+        ++skipped;
+        return;
+      }
+      std::string o = "  <fileobject>\n    <filename>" + xml_escape(it.path) + "</filename>\n";
+      if (it.size) o += "    <filesize>" + std::to_string(*it.size) + "</filesize>\n";
+      if (it.mtime) o += "    <mtime>" + iso_utc(filetime_ticks_to_unix_ms(*it.mtime)) + "</mtime>\n";
+      // Registry order keeps the output stable.
+      for (const auto& info : all_algorithms()) {
+        const std::string key(info.key);
+        if (!it.digests.contains(key) || info.keyed) continue;
+        o += "    <hashdigest type=\"" + key + "\">" + it.digests[key].get<std::string>() + "</hashdigest>\n";
+      }
+      o += "  </fileobject>\n";
+      w.write(o);
+      ++count;
+    });
+    w.write("</dfxml>\n");
     w.commit();
     result["skipped"] = skipped;
   } else {

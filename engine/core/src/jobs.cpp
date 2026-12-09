@@ -9,6 +9,7 @@
 #include "hashvault/error.h"
 #include "hashvault/file_hash.h"
 #include "hashvault/json_views.h"
+#include "hashvault/library.h"
 #include "hashvault/log.h"
 #include "hashvault/manifest.h"
 #include "hashvault/system_info.h"
@@ -31,6 +32,7 @@ struct JobManager::Active {
   std::string current;
   std::map<std::string, int64_t> counts;
   std::atomic<int64_t> files_total{0}, bytes_total{0}, files_done{0}, bytes_done{0}, files_failed{0}, mismatches{0};
+  std::atomic<int64_t> known_good{0}, known_bad{0};  // files matching hash libraries
   // progress rate
   Clock::time_point last_tick = Clock::now();
   int64_t last_bytes = 0;
@@ -137,6 +139,24 @@ bool path_exists_as_file(const std::filesystem::path& p, uint64_t* size = nullpt
   return true;
 }
 
+// Hash-library entries matching any of the file's cryptographic digests, one per library.
+json known_matches(Store& store, const DigestList& digests) {
+  json out = json::array();
+  std::set<int64_t> seen;
+  for (const auto& [a, hex] : digests) {
+    const auto& info = algo_info(a);
+    if (info.family != AlgoFamily::Cryptographic || info.keyed) continue;
+    const auto raw = from_hex(hex);
+    if (!raw) continue;
+    for (const auto& h : store.known_lookup(a, *raw)) {
+      if (!seen.insert(h.set_id).second) continue;
+      out.push_back({{"libraryId", h.set_id}, {"libraryName", h.set_name}, {"classification", h.classification},
+                     {"algorithm", std::string(info.key)}, {"fileName", h.name}});
+    }
+  }
+  return out;
+}
+
 bool is_folder(const std::filesystem::path& p) {
   std::wstring ext;
   try {
@@ -210,6 +230,16 @@ void JobManager::validate(const std::string& kind, const json& p, bool has_key) 
     if (algos.empty()) throw Error(ErrorCode::InvalidArgument, "Select at least one algorithm.");
     check_keyed(algos);
     parse_walk(p);
+  } else if (kind == "library_import") {
+    req_string(p, "path");
+    const std::string name = req_string(p, "name");
+    if (name.size() > 200) throw Error(ErrorCode::InvalidArgument, "The library name must be at most 200 characters.");
+    const std::string cls = req_string(p, "classification");
+    if (cls != "known_good" && cls != "known_bad" && cls != "unknown")
+      throw Error(ErrorCode::InvalidArgument, "Classification must be known_good, known_bad or unknown.");
+    const std::string fmt = p.value("format", std::string("auto"));
+    if (fmt != "auto" && fmt != "nsrl" && fmt != "list")
+      throw Error(ErrorCode::InvalidArgument, "Format must be auto, nsrl or list.");
   } else {
     throw Error(ErrorCode::InvalidArgument, "Unknown job type \"" + kind + "\".");
   }
@@ -669,6 +699,15 @@ void JobManager::run(Active& j) {
                   if (found && !differ) it.status = "match";
                   if (found) detail["previous"] = prev;
                 }
+                if (store_.has_hash_sets()) {
+                  json known = known_matches(store_, digests);
+                  if (!known.empty()) {
+                    bool bad = false;
+                    for (const auto& k : known) bad |= k["classification"] == "known_bad";
+                    ++(bad ? j.known_bad : j.known_good);
+                    detail["known"] = std::move(known);
+                  }
+                }
               }
               if (!detail.empty()) it.detail = detail;
             } catch (const Error& e) {
@@ -1013,6 +1052,46 @@ void JobManager::run(Active& j) {
           record(std::move(it));
         }
       }
+    } else if (j.row.kind == "library_import") {
+      const auto src = path_from_utf8(p["path"].get<std::string>());
+      uint64_t size = 0;
+      if (!path_exists_as_file(src, &size))
+        throw Error(ErrorCode::NotFound, "The file \"" + path_to_utf8(src) + "\" does not exist or is a folder.");
+      j.bytes_total = static_cast<int64_t>(size);
+      std::string fmt = p.value("format", std::string("auto"));
+      if (fmt == "auto") fmt = detect_library_format(src);
+      set_phase("importing");
+      set_current(path_to_utf8(src));
+      const int64_t set_id = store_.create_hash_set(p["name"].get<std::string>(), p["classification"].get<std::string>(),
+                                                    path_to_utf8(src), fmt, j.row.id);
+      try {
+        const LibraryImportResult r = import_library(
+            src, fmt, [&](const std::vector<KnownHash>& rows) { return store_.add_known_hashes(set_id, rows); }, &j.ctl,
+            [&](uint64_t done, uint64_t) { j.bytes_done = static_cast<int64_t>(done); });
+        j.ctl.checkpoint();
+        if (r.entries == 0)
+          throw Error(ErrorCode::Corrupt,
+                      "No MD5, SHA-1, SHA-256 or SHA-512 hashes were found in this file" +
+                          (r.warnings.empty() ? std::string(".") : " (" + r.warnings.front() + ")"));
+        store_.finish_hash_set(set_id, r.entries, r.algos);
+        json algos = json::array();
+        for (Algo a : r.algos) algos.push_back(std::string(algo_info(a).key));
+        extra["library"] = {{"id", set_id},           {"entries", r.entries}, {"records", r.records},
+                            {"skippedLines", r.skipped}, {"format", r.format},   {"algorithms", algos},
+                            {"warnings", r.warnings}};
+        j.files_done = r.records;
+        j.files_total = r.records;
+        store_.audit(j.actor, "library.imported",
+                     {{"library", p["name"]}, {"classification", p["classification"]}, {"source", path_to_utf8(src)},
+                      {"format", r.format}, {"entries", r.entries}});
+      } catch (...) {
+        try {
+          store_.delete_hash_set(set_id);
+        } catch (const std::exception& e) {
+          log::error("library.cleanup_failed", {{"set", set_id}, {"error", e.what()}});
+        }
+        throw;
+      }
     }
     std::lock_guard lk(j.m);
     j.row.state = j.ctl.cancelled() ? "cancelled" : "completed";
@@ -1045,6 +1124,7 @@ void JobManager::run(Active& j) {
     json counts = json::object();
     for (const auto& [k, v] : j.counts) counts[k] = v;
     extra["counts"] = counts;
+    if (j.known_good > 0 || j.known_bad > 0) extra["known"] = {{"good", j.known_good.load()}, {"bad", j.known_bad.load()}};
     const double secs = j.row.started_utc ? (*j.row.finished_utc - *j.row.started_utc) / 1000.0 : 0;
     extra["seconds"] = secs;
     extra["averageBytesPerSec"] = secs > 0 ? j.row.bytes_done / secs : 0;

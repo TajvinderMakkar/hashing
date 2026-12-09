@@ -1,0 +1,169 @@
+import { useEffect, useState } from 'react';
+import { call, errorMessage, native } from '../api/client';
+import type { Stats } from '../api/types';
+import { PageHeader } from '../components/Shell';
+import { Badge, Button, Card, Field, INPUT, Modal, T1, T2 } from '../components/ui';
+import { locale, useT } from '../i18n';
+import { formatNumber } from '../lib/format';
+import { href } from '../router';
+import { useApp, type Prefs } from '../store/app';
+
+interface AppInfo {
+  version: string;
+  electron: string;
+  chrome: string;
+  node: string;
+  dataDir: string;
+  appLog: string;
+}
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-[220px_1fr] gap-xs sm:gap-md py-xs">
+      <dt className={`font-label text-label-md ${T2}`}>{label}</dt>
+      <dd className={`font-body text-body-md ${T1} break-all`}>{children}</dd>
+    </div>
+  );
+}
+
+export function Settings() {
+  const t = useT();
+  const loc = locale(useApp((s) => s.prefs.lang));
+  const settings = useApp((s) => s.settings);
+  const setSetting = useApp((s) => s.setSetting);
+  const prefs = useApp((s) => s.prefs);
+  const setPref = useApp((s) => s.setPref);
+  const info = useApp((s) => s.engineInfo);
+  const status = useApp((s) => s.engineStatus);
+  const toast = useApp((s) => s.toast);
+  const [name, setName] = useState(typeof settings.examinerName === 'string' ? settings.examinerName : '');
+  const [role, setRole] = useState(typeof settings.examinerRole === 'string' ? settings.examinerRole : '');
+  const [app, setApp] = useState<AppInfo | null>(null);
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    setName(typeof settings.examinerName === 'string' ? settings.examinerName : '');
+    setRole(typeof settings.examinerRole === 'string' ? settings.examinerRole : '');
+  }, [settings.examinerName, settings.examinerRole]);
+  useEffect(() => {
+    void native<AppInfo>('app.info').then(setApp);
+    void call<Stats>('db.stats', { sinceUtc: 0 }).then(setStats).catch(() => undefined);
+  }, []);
+
+  const saveExaminer = async () => {
+    try {
+      await setSetting('examinerName', name.trim());
+      await setSetting('examinerRole', role.trim());
+      toast('success', t('settings.saved', 'Saved'));
+    } catch (e) {
+      toast('error', errorMessage(e));
+    }
+  };
+  const clearCache = async () => {
+    try {
+      const r = await call<{ removed: number }>('cache.clear');
+      toast('success', t('settings.cacheCleared', 'Removed {n} cache entries', { n: formatNumber(r.removed, loc) }));
+      setStats(await call<Stats>('db.stats', { sinceUtc: 0 }));
+    } catch (e) {
+      toast('error', errorMessage(e));
+    }
+  };
+  const dirty = name.trim() !== (settings.examinerName ?? '') || role.trim() !== (settings.examinerRole ?? '');
+
+  return (
+    <>
+      <PageHeader crumbs={[{ label: t('nav.dashboard', 'Dashboard'), href: href('dashboard') }, { label: t('nav.settings', 'Settings') }]}
+        title={t('settings.title', 'Settings')} />
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-lg">
+        <Card label={t('settings.examiner', 'Examiner')}>
+          <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.examiner', 'Examiner')}</h2>
+          <p className={`font-body text-label-md ${T2}`}>{t('settings.examinerHint', 'Recorded as the actor in the audit log and printed on reports. If empty, the Windows account name ({user}) is used.', { user: info?.windowsUser ?? '—' })}</p>
+          <Field label={t('settings.name', 'Name')} htmlFor="ex-name"><input id="ex-name" className={INPUT} maxLength={120} value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          <Field label={t('settings.role', 'Role / badge number')} htmlFor="ex-role"><input id="ex-role" className={INPUT} maxLength={120} value={role} onChange={(e) => setRole(e.target.value)} /></Field>
+          <div><Button kind="primary" icon="save" disabled={!dirty} onClick={() => void saveExaminer()}>{t('common.save', 'Save')}</Button></div>
+        </Card>
+
+        <Card label={t('settings.appearance', 'Appearance & language')}>
+          <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.appearance', 'Appearance & language')}</h2>
+          <Field label={t('shell.theme', 'Color theme')} htmlFor="st-theme">
+            <select id="st-theme" className={INPUT} value={prefs.theme} onChange={(e) => setPref('theme', e.target.value as Prefs['theme'])}>
+              <option value="light">{t('shell.light', 'Light')}</option>
+              <option value="dark">{t('shell.dark', 'Dark')}</option>
+              <option value="hc">{t('shell.hc', 'High Contrast')}</option>
+            </select>
+          </Field>
+          <Field label={t('shell.textSize', 'Text size')} htmlFor="st-scale">
+            <select id="st-scale" className={INPUT} value={String(prefs.scale)} onChange={(e) => setPref('scale', Number(e.target.value))}>
+              {[1, 1.25, 1.5, 1.75].map((v) => <option key={v} value={v}>{Math.round(v * 100)}%</option>)}
+            </select>
+          </Field>
+          <Field label={t('shell.language', 'Language')} htmlFor="st-lang">
+            <select id="st-lang" className={INPUT} value={prefs.lang} onChange={(e) => setPref('lang', e.target.value as Prefs['lang'])}>
+              <option value="en">English</option>
+              <option value="hi">हिन्दी</option>
+            </select>
+          </Field>
+          <label className={`inline-flex items-center gap-xs font-label text-label-md ${T1}`}>
+            <input type="checkbox" className="text-primary" checked={prefs.expertTerms} onChange={(e) => setPref('expertTerms', e.target.checked)} />
+            {t('settings.expertTerms', 'Show expert algorithm names (e.g. “SHA-256 (256-bit)” instead of plain descriptions)')}
+          </label>
+          <div><Button icon="restart_alt" onClick={() => setPref('tourSeen', false)}>{t('settings.showTour', 'Show the welcome tour again')}</Button></div>
+        </Card>
+
+        <Card label={t('settings.compute', 'Compute')}>
+          <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.compute', 'Compute')}</h2>
+          <dl>
+            <Row label={t('settings.cpu', 'Processor')}>{info ? `${info.cpu.brand} · ${t('settings.threads', '{n} threads', { n: info.cpu.threads })}` : '—'}</Row>
+            <Row label={t('settings.simd', 'Acceleration')}>
+              {info ? <span className="inline-flex flex-wrap gap-xs"><Badge tone="neutral">{info.cpu.simd}</Badge>{info.cpu.shaNi && <Badge tone="success" icon="bolt">{t('settings.shaNi', 'SHA extensions')}</Badge>}</span> : '—'}
+            </Row>
+            <Row label={t('settings.gpu', 'GPU')}>
+              {info?.gpu.available ? <Badge tone="success" icon="memory">{info.gpu.name ?? 'NVIDIA'}</Badge> : <span>{info?.gpu.reason ?? '—'}</span>}
+            </Row>
+          </dl>
+          <p className={`font-body text-label-md ${T2}`}>{t('settings.computeHint', 'Hashing runs on the CPU. Results are identical whichever device computes them.')}</p>
+        </Card>
+
+        <Card label={t('settings.storage', 'Storage')}>
+          <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.storage', 'Storage')}</h2>
+          <dl>
+            <Row label={t('settings.dataDir', 'Data folder')}>{info?.dataDir ?? app?.dataDir ?? '—'}</Row>
+            <Row label={t('settings.records', 'Digest records')}>{formatNumber(stats?.digestRecords, loc)}</Row>
+            <Row label={t('settings.cache', 'Hash cache entries')}>{formatNumber(stats?.cacheEntries, loc)}</Row>
+          </dl>
+          <p className={`font-body text-label-md ${T2}`}>{t('settings.cacheHint', 'The cache lets unchanged files (same path, size and modification time) be skipped when re-hashed. Clearing it does not affect any recorded results.')}</p>
+          <div className="flex flex-wrap gap-sm">
+            <Button icon="delete_sweep" disabled={!stats?.cacheEntries} onClick={() => setConfirmClear(true)}>{t('settings.clearCache', 'Clear cache')}</Button>
+            {info?.dataDir && <Button icon="folder_open" onClick={() => void native('shell.showItem', { path: info.dataDir })}>{t('settings.openData', 'Show data folder')}</Button>}
+          </div>
+        </Card>
+
+        <Card label={t('settings.about', 'About & diagnostics')} className="xl:col-span-2">
+          <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.about', 'About & diagnostics')}</h2>
+          <dl>
+            <Row label="HashVault">{app?.version ?? '—'}</Row>
+            <Row label={t('settings.engine', 'Hashing engine')}>{info ? `${info.version} (protocol ${info.protocolVersion}, PID ${info.pid})` : status.message ?? status.state}</Row>
+            {info?.libraries.map((l) => <Row key={l.name} label={l.name}>{l.version}</Row>)}
+            <Row label="Electron / Chromium / Node">{app ? `${app.electron} / ${app.chrome} / ${app.node}` : '—'}</Row>
+            <Row label={t('settings.network', 'Network')}>{t('settings.networkText', 'None. HashVault makes no network connections; the window blocks all outgoing requests.')}</Row>
+            <Row label={t('settings.logs', 'Log files')}>{app?.appLog ?? '—'}{info?.logFile ? <><br />{info.logFile}</> : null}</Row>
+          </dl>
+          <div className="flex flex-wrap gap-sm">
+            <Button icon="description" onClick={() => void native('shell.openLogs')}>{t('engine.openLogs', 'Open log folder')}</Button>
+            <Button icon="restart_alt" kind="danger" onClick={() => void native('engine.restart')}>{t('engine.restart', 'Restart engine')}</Button>
+          </div>
+        </Card>
+      </div>
+      {confirmClear && (
+        <Modal title={t('settings.clearTitle', 'Clear the hash cache?')} onClose={() => setConfirmClear(false)}
+          footer={<>
+            <Button kind="ghost" onClick={() => setConfirmClear(false)}>{t('common.cancel', 'Cancel')}</Button>
+            <Button kind="danger" icon="delete_sweep" onClick={() => { setConfirmClear(false); void clearCache(); }}>{t('settings.clearCache', 'Clear cache')}</Button>
+          </>}>
+          <p className={`font-body text-body-md ${T2}`}>{t('settings.clearText', 'The next hash of each file will read it in full again. Recorded results and the audit log are kept.')}</p>
+        </Modal>
+      )}
+    </>
+  );
+}

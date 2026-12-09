@@ -8,6 +8,7 @@
 // reader must observe everything queued so far (e.g. before reporting a job complete).
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -74,6 +75,21 @@ struct PriorRecord {
   int64_t finished_utc = 0;
 };
 
+// One entry of a hash library (known-file set such as the NIST NSRL).
+struct KnownHash {
+  Algo algo;
+  std::vector<uint8_t> value;  // raw digest bytes
+  std::string name;            // file name the source lists for it (may be empty)
+};
+
+struct KnownHit {
+  int64_t set_id = 0;
+  std::string set_name;
+  std::string classification;  // known_good, known_bad, unknown
+  Algo algo = Algo::SHA256;
+  std::string name;
+};
+
 class Store {
  public:
   explicit Store(const std::filesystem::path& db_file);
@@ -119,6 +135,17 @@ class Store {
   void cache_put(const std::string& path, uint64_t size, int64_t mtime, const std::vector<std::pair<Algo, std::string>>& d);
   int64_t clear_cache();
 
+  // Hash libraries. A set becomes visible (listed, used for matching) once finish_hash_set
+  // marks it complete; sets left incomplete by a crash are removed at startup.
+  int64_t create_hash_set(const std::string& name, const std::string& classification, const std::string& source,
+                          const std::string& format, int64_t job_id);
+  int64_t add_known_hashes(int64_t set_id, const std::vector<KnownHash>& rows);  // returns rows newly added
+  void finish_hash_set(int64_t set_id, int64_t entries, const std::vector<Algo>& algos);
+  void delete_hash_set(int64_t set_id);
+  json list_hash_sets();
+  bool has_hash_sets() const { return complete_sets_.load() > 0; }
+  std::vector<KnownHit> known_lookup(Algo a, const std::vector<uint8_t>& value);
+
   // Dashboard metrics since a point in time (client's local midnight).
   json stats(int64_t since_utc_ms);
 
@@ -149,6 +176,7 @@ class Store {
   std::vector<std::function<void(std::exception_ptr)>> after_commit_;  // writer thread only
   bool busy_ = false;
   bool stop_ = false;
+  std::atomic<int64_t> complete_sets_{0};
   std::thread writer_;
 };
 

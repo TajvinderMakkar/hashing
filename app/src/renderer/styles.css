@@ -1,0 +1,57 @@
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-sans/700.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+@import '@fontsource/noto-sans/400.css';
+@import '@fontsource/noto-sans/500.css';
+@import '@fontsource/noto-sans/600.css';
+@import '@fontsource/noto-sans-devanagari/400.css';
+@import '@fontsource/noto-sans-devanagari/500.css';
+@import '@fontsource/noto-sans-devanagari/600.css';
+@import 'material-symbols/outlined.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---- From the design (custom CSS block shared by all screens) ---- */
+.material-symbols-outlined {
+  display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+  box-sizing: content-box; overflow: hidden; white-space: nowrap;
+  direction: ltr; vertical-align: middle;
+}
+[hidden] { display: none !important; }
+:root { --hv-scale: 1; }
+html { font-size: calc(16px * var(--hv-scale)); }
+body { font-family: "IBM Plex Sans", "Noto Sans", "Noto Sans Devanagari", sans-serif; }
+html[lang="hi"] body { font-family: "Noto Sans Devanagari", "IBM Plex Sans", "Noto Sans", sans-serif; }
+
+/* WCAG AAA High-Contrast Mode */
+html.high-contrast body { background-color: #FFFFFF !important; color: #000000 !important; }
+html.high-contrast .hv-surface {
+  background-color: #FFFFFF !important; color: #000000 !important;
+  border-color: #000000 !important; border-width: 2px !important;
+}
+html.high-contrast .hv-muted { color: #000000 !important; }
+html.high-contrast a:focus-visible,
+html.high-contrast button:focus-visible,
+html.high-contrast select:focus-visible,
+html.high-contrast input:focus-visible,
+html.high-contrast textarea:focus-visible,
+html.high-contrast summary:focus-visible {
+  outline: 3px solid #000000 !important; outline-offset: 2px !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+
+/* ---- App additions (same visual language) ---- */
+html, body, #root { height: 100%; }
+.hv-progress { transition: width 200ms linear; }
+/* Wrap between the 8-character blocks; split a block only if one alone does not fit. */
+.hv-hash { overflow-wrap: anywhere; }
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+.hv-qr svg { display: block; width: 100%; height: 100%; }

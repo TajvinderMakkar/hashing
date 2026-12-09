@@ -10,6 +10,7 @@
 //   verify_expected { path, expected, algorithm? }   (algorithm auto-detected from digest length)
 //   verify_manifest { manifest, baseDir?, algorithm?, detectNew? }
 //   compare         { a, b, algorithms? }            (two files or two folders)
+//   library_import  { path, name, classification: known_good|known_bad|unknown, format?: auto|nsrl|list }
 // The HMAC key is passed separately and is never stored, logged or echoed back.
 #include <nlohmann/json.hpp>
 

@@ -1,0 +1,266 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
+import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  CHANNEL_ENGINE, CHANNEL_EVENT, CHANNEL_NATIVE, CHANNEL_STATUS,
+  engineMethods, nativeOps, type EngineMethod, type IpcResult, type NativeOp,
+} from '../shared/ipc';
+import { EngineError, EngineHost } from './engine-host';
+import { initLog, log, logFile } from './log';
+import { buildReportHtml, renderPdf } from './report';
+
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+const isDev = !app.isPackaged;
+const rendererRoot = resolve(__dirname, '..', 'renderer');
+
+function enginePath(): string {
+  if (process.env.HV_ENGINE_PATH) return process.env.HV_ENGINE_PATH;
+  if (app.isPackaged) return join(process.resourcesPath, 'engine', 'hashvault_engine.exe');
+  return resolve(__dirname, '..', '..', '..', 'engine', 'build', 'cpu', 'Release', 'hashvault_engine.exe');
+}
+
+// Same folder the engine uses by default (%LOCALAPPDATA%\HashVault); HV_DATA_DIR isolates test runs.
+const dataDir = process.env.HV_DATA_DIR || join(process.env.LOCALAPPDATA || join(app.getPath('home'), 'AppData', 'Local'), 'HashVault');
+// Keep Chromium's own profile (cache, local storage) next to our data, not in Roaming.
+app.setPath('userData', join(dataDir, 'electron'));
+initLog(join(dataDir, 'logs'));
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'hv', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: false } },
+]);
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+}
+
+const engine = new EngineHost({ exePath: enginePath(), dataDir: process.env.HV_DATA_DIR ? dataDir : undefined });
+let win: BrowserWindow | null = null;
+
+function ok<T>(value: T): IpcResult<T> {
+  return { ok: true, value };
+}
+function fail(e: unknown): IpcResult<never> {
+  if (e instanceof EngineError) return { ok: false, error: { message: e.message, kind: e.kind, code: e.code } };
+  const msg = e instanceof Error ? e.message : String(e);
+  return { ok: false, error: { message: msg, kind: 'Error' } };
+}
+
+function serveApp(): void {
+  protocol.handle('hv', async (req) => {
+    const url = new URL(req.url);
+    if (url.host !== 'app') return new Response('Not found', { status: 404 });
+    let rel = decodeURIComponent(url.pathname);
+    if (rel === '/' || rel === '') rel = '/index.html';
+    const file = normalize(join(rendererRoot, rel));
+    if (!file.startsWith(rendererRoot + sep) || !existsSync(file)) return new Response('Not found', { status: 404 });
+    const res = await net.fetch(pathToFileURL(file).toString());
+    const headers = new Headers(res.headers);
+    headers.set('Content-Security-Policy', CSP);
+    headers.set('X-Content-Type-Options', 'nosniff');
+    const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' };
+    const t = types[extname(file).toLowerCase()];
+    if (t) headers.set('Content-Type', t);
+    return new Response(res.body, { status: res.status, headers });
+  });
+}
+
+function lockDown(): void {
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.webRequest.onBeforeRequest((details, cb) => {
+    // The app never talks to the network.
+    const u = details.url;
+    cb({ cancel: !(u.startsWith('hv://') || u.startsWith('devtools://') || u.startsWith('data:') || u.startsWith('file://')) });
+  });
+  app.on('web-contents-created', (_e, wc) => {
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-navigate', (e, url) => {
+      if (!url.startsWith('hv://app/')) e.preventDefault();
+    });
+    wc.on('will-attach-webview', (e) => e.preventDefault());
+  });
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1024,
+    minHeight: 700,
+    show: false,
+    title: 'HashVault',
+    backgroundColor: '#F7F8FA',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '..', 'preload', 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      spellcheck: false,
+      devTools: isDev || process.env.HV_DEVTOOLS === '1',
+    },
+  });
+  win.once('ready-to-show', () => win?.show());
+  win.on('closed', () => (win = null));
+  void win.loadURL('hv://app/index.html');
+}
+
+function send(channel: string, payload: unknown): void {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function trustedSender(e: Electron.IpcMainInvokeEvent): boolean {
+  const url = e.senderFrame?.url ?? '';
+  return url.startsWith('hv://app/') && e.sender === win?.webContents;
+}
+
+async function handleNative(op: NativeOp, params: any): Promise<unknown> {
+  switch (op) {
+    case 'dialog.open': {
+      const props: Electron.OpenDialogOptions['properties'] = params.kind === 'folder' ? ['openDirectory'] : ['openFile'];
+      if (params.multi) props.push('multiSelections');
+      const filters =
+        params.kind === 'manifest'
+          ? [{ name: 'Checksum files', extensions: ['sha256', 'sha512', 'sha1', 'md5', 'sfv', 'b3', 'txt', 'csv', 'hashdeep', 'sum', 'sums'] }, { name: 'All files', extensions: ['*'] }]
+          : params.kind === 'library'
+            ? [{ name: 'Hash lists and NSRL RDS', extensions: ['db', 'sqlite', 'txt', 'csv', 'md5', 'sha1', 'sha256', 'hashdeep'] }, { name: 'All files', extensions: ['*'] }]
+            : undefined;
+      const r = await dialog.showOpenDialog(win!, { title: params.title, properties: props, filters });
+      return r.canceled ? [] : r.filePaths;
+    }
+    case 'export.save': {
+      const ext = { csv: 'csv', json: 'json', checksum: params.algorithm ?? 'sha256', dfxml: 'xml' }[params.format as string]!;
+      const r = await dialog.showSaveDialog(win!, {
+        defaultPath: params.suggestedName.replace(/[\\/:*?"<>|]/g, '_') + '.' + ext,
+        filters: [{ name: params.format.toUpperCase(), extensions: [ext] }],
+      });
+      if (r.canceled || !r.filePath) return null;
+      return engine.call('export.write', { jobId: params.jobId, format: params.format, algorithm: params.algorithm, path: r.filePath }, 600_000);
+    }
+    case 'report.pdf': {
+      const r = await dialog.showSaveDialog(win!, {
+        defaultPath: params.suggestedName.replace(/[\\/:*?"<>|]/g, '_') + '.pdf',
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      });
+      if (r.canceled || !r.filePath) return null;
+      const pdf = await renderPdf(await buildReportHtml(engine, params.jobId));
+      await writeFile(r.filePath, pdf);
+      log('info', 'report.pdf', { jobId: params.jobId, path: r.filePath, bytes: pdf.length });
+      return { path: r.filePath, bytes: pdf.length };
+    }
+    case 'clipboard.write':
+      clipboard.writeText(params.text);
+      return true;
+    case 'shell.showItem':
+      if (!existsSync(params.path)) throw new Error('That file or folder no longer exists.');
+      shell.showItemInFolder(params.path);
+      return true;
+    case 'shell.openLogs': {
+      const err = await shell.openPath(dirname(logFile()));
+      if (err) throw new Error(err);
+      return true;
+    }
+    case 'app.info':
+      return {
+        version: app.getVersion(),
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        node: process.versions.node,
+        dataDir,
+        appLog: logFile(),
+        engineStatus: engine.getStatus(),
+      };
+    case 'engine.restart':
+      engine.restart();
+      return true;
+  }
+}
+
+function registerIpc(): void {
+  ipcMain.handle(CHANNEL_ENGINE, async (e, method: unknown, params: unknown) => {
+    if (!trustedSender(e)) return fail(new Error('Rejected: untrusted sender'));
+    if (typeof method !== 'string' || !Object.hasOwn(engineMethods, method)) {
+      log('warn', 'ipc.rejected_method', { method: String(method).slice(0, 100) });
+      return fail(new EngineError('Unknown operation.', 'InvalidArgument'));
+    }
+    const schema = engineMethods[method as EngineMethod];
+    const parsed = schema.safeParse(params ?? {});
+    if (!parsed.success) {
+      log('warn', 'ipc.invalid_params', { method, issues: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`) });
+      return fail(new EngineError('The request was not valid: ' + parsed.error.issues[0]?.message, 'InvalidArgument'));
+    }
+    try {
+      const timeout = method === 'fs.probe' ? 600_000 : 120_000;
+      return ok(await engine.call(method, parsed.data, timeout));
+    } catch (err) {
+      return fail(err);
+    }
+  });
+
+  ipcMain.handle(CHANNEL_NATIVE, async (e, op: unknown, params: unknown) => {
+    if (!trustedSender(e)) return fail(new Error('Rejected: untrusted sender'));
+    if (typeof op !== 'string' || !Object.hasOwn(nativeOps, op)) {
+      log('warn', 'ipc.rejected_op', { op: String(op).slice(0, 100) });
+      return fail(new EngineError('Unknown operation.', 'InvalidArgument'));
+    }
+    const parsed = nativeOps[op as NativeOp].safeParse(params ?? {});
+    if (!parsed.success) {
+      log('warn', 'ipc.invalid_params', { op, issues: parsed.error.issues.slice(0, 5).map((i) => i.message) });
+      return fail(new EngineError('The request was not valid: ' + parsed.error.issues[0]?.message, 'InvalidArgument'));
+    }
+    try {
+      return ok(await handleNative(op as NativeOp, parsed.data));
+    } catch (err) {
+      log('error', 'native.failed', { op, error: (err as Error).message });
+      return fail(err);
+    }
+  });
+}
+
+app.on('second-instance', () => {
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+});
+
+app.whenReady().then(() => {
+  log('info', 'app.start', { version: app.getVersion(), electron: process.versions.electron, dev: isDev });
+  Menu.setApplicationMenu(null);
+  lockDown();
+  serveApp();
+  registerIpc();
+  engine.on('event', (ev) => send(CHANNEL_EVENT, ev));
+  engine.on('status', (s) => send(CHANNEL_STATUS, s));
+  engine.start();
+  createWindow();
+});
+
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (quitting) return;
+  e.preventDefault();
+  quitting = true;
+  void engine.stop().finally(() => app.quit());
+});
+
+app.on('window-all-closed', () => app.quit());
+
+process.on('uncaughtException', (err) => log('error', 'main.uncaught', { error: err.stack ?? String(err) }));
+process.on('unhandledRejection', (err) => log('error', 'main.unhandled_rejection', { error: String(err) }));

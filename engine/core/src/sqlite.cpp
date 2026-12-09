@@ -65,6 +65,10 @@ Stmt& Stmt::bind(int i, std::string_view v) {
   if (sqlite3_bind_text64(s_, i, v.data(), v.size(), SQLITE_TRANSIENT, SQLITE_UTF8) != SQLITE_OK) db_.fail("bind");
   return *this;
 }
+Stmt& Stmt::bind_blob(int i, const void* data, size_t size) {
+  if (sqlite3_bind_blob64(s_, i, data, size, SQLITE_TRANSIENT) != SQLITE_OK) db_.fail("bind");
+  return *this;
+}
 Stmt& Stmt::bind_null(int i) {
   if (sqlite3_bind_null(s_, i) != SQLITE_OK) db_.fail("bind");
   return *this;

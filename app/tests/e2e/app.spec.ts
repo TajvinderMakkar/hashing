@@ -1,0 +1,243 @@
+// End-to-end: the packaged-layout app (out/) driving the real hashing engine.
+// Each run uses a fresh data folder, so nothing here depends on earlier state.
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// The tests share one app instance and build on each other's state: a failure stops the run
+// (instead of Playwright relaunching a fresh app for the remaining tests).
+test.describe.configure({ mode: 'serial' });
+
+const root = join(__dirname, '..', '..');
+const shots = join(root, 'test-results', 'screens');
+const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
+const md5 = (s: string | Buffer) => createHash('md5').update(s).digest('hex');
+const group8 = (h: string) => h.replace(/(.{8})(?=.)/g, '$1 ');
+
+let app: ElectronApplication;
+let page: Page;
+let work: string;
+
+async function engine<T>(method: string, params: object = {}): Promise<{ ok: boolean; value?: T; error?: { message: string } }> {
+  return page.evaluate(([m, p]) => (window as any).hashvault.engine(m, p), [method, params] as const);
+}
+
+async function waitForJob(id: number): Promise<any> {
+  for (let i = 0; i < 600; i++) {
+    const r = await engine<any>('job.get', { jobId: id });
+    if (r.ok && ['completed', 'failed', 'cancelled'].includes(r.value.state)) return r.value;
+    await page.waitForTimeout(100);
+  }
+  throw new Error(`job ${id} did not finish`);
+}
+
+async function shot(name: string) {
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: join(shots, `${name}.png`), fullPage: false });
+}
+
+test.beforeAll(async () => {
+  work = mkdtempSync(join(tmpdir(), 'hv-e2e-परीक्षण-'));
+  mkdirSync(join(work, 'evidence', 'sub'), { recursive: true });
+  writeFileSync(join(work, 'evidence', 'report.txt'), 'quarterly report\n');
+  writeFileSync(join(work, 'evidence', 'sub', 'फ़ोटो.jpg'), Buffer.alloc(300_000, 7));
+  writeFileSync(join(work, 'evidence', 'malware.bin'), 'definitely malicious');
+  writeFileSync(join(work, 'badlist.txt'), `${sha256('definitely malicious')}  malware.bin\n`);
+  writeFileSync(join(work, 'manifest.sha256'), `${sha256('quarterly report\n')}  evidence/report.txt\n${sha256('gone')}  evidence/deleted.txt\n`);
+  app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...process.env, HV_DATA_DIR: join(work, 'data'), ELECTRON_ENABLE_LOGGING: '0' },
+  });
+  page = await app.firstWindow();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByText('Engine Ready', { exact: false })).toBeVisible({ timeout: 60_000 });
+});
+
+test.afterAll(async () => {
+  await app?.close();
+  rmSync(work, { recursive: true, force: true });
+});
+
+test('first run shows the tour, then the dashboard', async () => {
+  await expect(page.getByRole('dialog', { name: '1. Local-Only Processing' })).toBeVisible();
+  await shot('01-tour');
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByRole('heading', { name: 'Integrity Verification Dashboard' })).toBeVisible();
+  await expect(page.getByText('Processed locally – files never leave this computer')).toBeVisible();
+  await expect(page.getByText(/Crypto: OpenSSL \d/)).toBeVisible();
+  await shot('02-dashboard-empty');
+});
+
+test('security: IPC validation, network and navigation are locked down', async () => {
+  const unknown = await engine('fs.delete', { path: 'C:\\' });
+  expect(unknown.ok).toBe(false);
+  const extra = await engine('job.start', { kind: 'file_hash', params: { inputs: ['C:\\x'], algorithms: ['sha256'], evil: 1 } });
+  expect(extra.ok).toBe(false);
+  expect(await page.evaluate(() => typeof (window as any).require)).toBe('undefined');
+  expect(await page.evaluate(() => typeof (window as any).process)).toBe('undefined');
+  const fetched = await page.evaluate(() => fetch('https://example.com/').then(() => 'reached', (e) => String(e)));
+  expect(fetched).not.toBe('reached');
+});
+
+test('hash text in the New Hash Job screen', async () => {
+  await page.evaluate(() => (location.hash = '#/new'));
+  await page.getByRole('tab', { name: 'Text' }).click();
+  await page.getByLabel('Text to hash (encoded as UTF-8, exactly as typed)').fill('abc');
+  await page.getByRole('button', { name: 'Hash Text' }).click();
+  await expect(page.getByText(group8(sha256('abc')))).toBeVisible();
+  await expect(page.getByText('3 bytes (UTF-8)')).toBeVisible();
+  await page.getByRole('tab', { name: 'Files & Folders' }).click();
+  await shot('03-new-job');
+});
+
+test('hash a folder and view the results', async () => {
+  const r = await engine<any>('job.start', { kind: 'file_hash', params: { inputs: [join(work, 'evidence')], algorithms: ['sha256', 'md5'] } });
+  expect(r.ok, r.error?.message).toBe(true);
+  const job = await waitForJob(r.value.id);
+  expect(job.state).toBe('completed');
+  expect(job.filesDone).toBe(3);
+  await page.evaluate((id) => (location.hash = `#/job/${id}`), job.id);
+  await expect(page.getByRole('heading', { name: `Verification Results — ${job.displayId}` })).toBeVisible();
+  await expect(page.getByText('report.txt').first()).toBeVisible();
+  await expect(page.getByText('फ़ोटो.jpg').first()).toBeVisible();
+  await expect(page.getByText(group8(sha256('quarterly report\n'))).first()).toBeVisible();
+  await shot('04-results');
+  await page.getByText('report.txt').first().click();
+  await expect(page.getByText('Expanded Record: report.txt')).toBeVisible();
+  await expect(page.getByText(group8(md5('quarterly report\n'))).first()).toBeVisible();
+  await shot('05-record');
+});
+
+test('verify an expected hash: match and mismatch', async () => {
+  const file = join(work, 'evidence', 'report.txt');
+  await page.evaluate((p) => (location.hash = `#/verify?tab=expected&path=${encodeURIComponent(p)}`), file);
+  const input = page.getByLabel(/Expected .*Hash/);
+  await input.fill(sha256('quarterly report\n').toUpperCase().replace(/(.{8})/g, '$1 '));
+  // 64 hex digits fit SHA-256, SHA3-256 and BLAKE3: the user may narrow it down or try all.
+  await expect(page.locator('#algo-pick')).toBeVisible();
+  await page.locator('#algo-pick').selectOption('sha256');
+  await expect(page.getByText('Expected SHA-256 Hash')).toBeVisible();
+  await page.getByRole('button', { name: 'Verify File' }).click();
+  await expect(page.getByText('✓ MATCH — File is identical')).toBeVisible();
+  await shot('06-verify-match');
+  await input.fill(sha256('something else'));
+  await page.getByRole('button', { name: 'Verify File' }).click();
+  await expect(page.getByText('✕ MISMATCH — File differs from the expected hash')).toBeVisible();
+  await shot('07-verify-mismatch');
+  await input.fill('abc123');
+  await expect(page.getByText(/does not match any supported algorithm/)).toBeVisible();
+});
+
+test('audit a folder against a manifest', async () => {
+  const r = await engine<any>('job.start', { kind: 'verify_manifest', params: { manifest: join(work, 'manifest.sha256'), baseDir: work, detectNew: false } });
+  expect(r.ok, r.error?.message).toBe(true);
+  const job = await waitForJob(r.value.id);
+  expect(job.summary.counts).toMatchObject({ match: 1, missing: 1 });
+  await page.evaluate((id) => (location.hash = `#/job/${id}`), job.id);
+  await expect(page.getByText('deleted.txt').first()).toBeVisible();
+  await shot('08-manifest-results');
+});
+
+test('hash library import flags known-bad files', async () => {
+  const imp = await engine<any>('job.start', { kind: 'library_import', params: { path: join(work, 'badlist.txt'), name: 'Malware set', classification: 'known_bad' } });
+  expect(imp.ok, imp.error?.message).toBe(true);
+  expect((await waitForJob(imp.value.id)).state).toBe('completed');
+  await page.evaluate(() => (location.hash = '#/libraries'));
+  await expect(page.getByRole('cell', { name: /Malware set/ })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Look up a hash' }).fill(sha256('definitely malicious'));
+  await page.getByRole('button', { name: 'Search libraries' }).click();
+  await expect(page.getByText('malware.bin')).toBeVisible();
+  await shot('09-libraries');
+
+  const r = await engine<any>('job.start', { kind: 'file_hash', params: { inputs: [join(work, 'evidence')], algorithms: ['sha256'], useCache: false } });
+  const job = await waitForJob(r.value.id);
+  expect(job.summary.known).toEqual({ good: 0, bad: 1 });
+  await page.evaluate((id) => (location.hash = `#/job/${id}`), job.id);
+  await expect(page.getByText('1 file matches a known-bad hash library')).toBeVisible();
+  await shot('10-known-bad');
+});
+
+test('cases, batch jobs, reports, audit log and settings', async () => {
+  await page.evaluate(() => (location.hash = '#/cases'));
+  await page.getByRole('button', { name: 'New case' }).first().click();
+  await page.getByLabel('Case number').fill('2026-CR-0142');
+  await page.getByLabel('Title').fill('Warehouse laptop');
+  await page.getByRole('button', { name: 'Create case' }).click();
+  await expect(page.getByRole('cell', { name: /2026-CR-0142/ })).toBeVisible();
+  await expect(page.locator('#case-selector')).toHaveValue(/\d+/);
+  await shot('11-cases');
+
+  await page.evaluate(() => (location.hash = '#/batch'));
+  await expect(page.getByRole('heading', { name: 'Batch Jobs' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /^JOB-/ }).first()).toBeVisible();
+  await shot('12-batch');
+
+  await page.evaluate(() => (location.hash = '#/reports'));
+  await page.locator('#report-case').selectOption('');
+  await expect(page.getByRole('button', { name: 'DFXML' }).first()).toBeVisible();
+  await shot('13-reports');
+
+  await page.evaluate(() => (location.hash = '#/audit'));
+  await expect(page.getByText(/Chain intact — \d+ entries verified/)).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'case.created' })).toBeVisible();
+  await shot('14-audit');
+
+  await page.evaluate(() => (location.hash = '#/settings'));
+  await page.getByLabel('Name', { exact: true }).fill('Insp. R. Verma');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Insp. R. Verma').first()).toBeVisible();
+  await expect(page.getByText('GPU acceleration is not included in this build.')).toBeVisible();
+  await shot('15-settings');
+});
+
+test('PDF report and DFXML export write real files', async () => {
+  const jobs: any = await engine('job.list', { limit: 50, state: 'completed' });
+  const job = jobs.value.jobs.find((j: any) => j.kind === 'file_hash');
+  const pdf = join(work, 'report.pdf');
+  const xml = join(work, 'export.xml');
+  // Only the OS save dialog is replaced; rendering and writing are the real code paths.
+  const stubSave = (file: string) => app.evaluate(({ dialog }, f) => {
+    (dialog as any).showSaveDialog = async () => ({ canceled: false, filePath: f });
+  }, file);
+  await stubSave(pdf);
+  const r1: any = await page.evaluate((id) => (window as any).hashvault.native('report.pdf', { jobId: id, suggestedName: 'r' }), job.id);
+  expect(r1.ok, r1.error?.message).toBe(true);
+  const pdfBytes = readFileSync(pdf);
+  expect(pdfBytes.subarray(0, 5).toString()).toBe('%PDF-');
+  expect(pdfBytes.length).toBeGreaterThan(10_000);
+  await stubSave(xml);
+  const r2: any = await page.evaluate((id) => (window as any).hashvault.native('export.save', { jobId: id, format: 'dfxml', suggestedName: 'x' }), job.id);
+  expect(r2.ok, r2.error?.message).toBe(true);
+  const text = readFileSync(xml, 'utf8');
+  expect(text).toContain(`<hashdigest type="sha256">${sha256('quarterly report\n')}</hashdigest>`);
+  expect(text).toContain('फ़ोटो.jpg</filename>');
+});
+
+test('Hindi, dark theme and text scaling', async () => {
+  await page.locator('#lang-select').selectOption('hi');
+  await page.evaluate(() => (location.hash = '#/dashboard'));
+  await expect(page.getByRole('heading', { name: 'अखंडता सत्यापन डैशबोर्ड' })).toBeVisible();
+  await page.locator('#theme-select').selectOption('dark');
+  await expect(page.locator('html')).toHaveClass(/dark/);
+  await shot('16-dashboard-hindi-dark');
+  await page.locator('#lang-select').selectOption('en');
+  await page.locator('#theme-select').selectOption('hc');
+  await page.locator('#scale-select').selectOption('1.5');
+  const size = await page.evaluate(() => getComputedStyle(document.querySelector('h1')!).fontSize);
+  expect(parseFloat(size)).toBeGreaterThan(40);
+  await shot('17-dashboard-hc-150');
+  await page.locator('#scale-select').selectOption('1');
+  await page.locator('#theme-select').selectOption('light');
+});
+
+test('preferences survive a restart of the window', async () => {
+  await page.locator('#theme-select').selectOption('dark');
+  await page.reload();
+  await expect(page.getByText('Engine Ready', { exact: false })).toBeVisible();
+  await expect(page.locator('html')).toHaveClass(/dark/);
+  await expect(page.getByRole('dialog')).toHaveCount(0);  // the tour is not shown again
+  await page.locator('#theme-select').selectOption('light');
+});

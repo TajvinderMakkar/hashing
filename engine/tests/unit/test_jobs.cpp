@@ -210,7 +210,12 @@ TEST_F(JobsTest, CancelAndResumeInterrupted) {
   for (int i = 0; i < 40; ++i) hvtest::write_file(dir / (L"f" + std::to_wstring(i)), hvtest::random_bytes(2'000'000, i));
   const auto row = jobs.submit("file_hash", {{"inputs", {u8(dir)}}, {"algorithms", {"sha512", "sha3-256"}}, {"useCache", false}},
                                {}, std::nullopt, "tester");
-  ASSERT_TRUE(hvtest::wait_until([&] { return store.items(row.id, 0, 1, "").total > 0 || is_final(row.id); }));
+  // Cancel as soon as hashing has started (live progress, not committed items: the store
+  // commits in ~50 ms batches, by which time a fast machine may have finished every file).
+  ASSERT_TRUE(hvtest::wait_until([&] {
+    const auto l = jobs.live(row.id);
+    return (l.is_object() && l.value("bytesDone", int64_t{0}) > 0) || is_final(row.id);
+  }));
   jobs.cancel(row.id);
   ASSERT_TRUE(hvtest::wait_until([&] { return is_final(row.id); }));
   store.flush();

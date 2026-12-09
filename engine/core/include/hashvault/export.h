@@ -5,6 +5,7 @@
 //   checksum : GNU coreutils format ("<hex>  <path>") for one algorithm, readable by sha256sum -c,
 //              HashVault and most Windows checksum tools. Paths inside the output folder are
 //              written relative to it; others are absolute. '/' is used as separator.
+//   dfxml    : Digital Forensics XML, one <fileobject> with <hashdigest> elements per hashed file
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -16,7 +17,7 @@ namespace hv {
 
 struct ExportRequest {
   int64_t job_id = 0;
-  std::string format;            // csv | json | checksum
+  std::string format;            // csv | json | checksum | dfxml
   std::optional<Algo> algorithm; // checksum only; default = first algorithm of the job
   std::filesystem::path output;
 };
@@ -25,6 +26,7 @@ struct ExportRequest {
 json export_job(Store& store, const ExportRequest& req, const std::string& engine_version);
 
 std::string iso_utc(int64_t unix_ms);   // "2026-12-07T19:08:14Z"
+std::string xml_escape(std::string_view s);
 
 // Writes a file atomically (temp file + rename). The callback receives a writer.
 class AtomicFileWriter {

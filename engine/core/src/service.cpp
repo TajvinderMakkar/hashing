@@ -136,7 +136,8 @@ json Service::engine_info() {
           {"libraries", libs},
           {"dataDir", path_to_utf8(cfg_.data_dir)},
           {"logFile", path_to_utf8(log::current_log_file())},
-          {"network", "none"}};
+          {"network", "none"},
+          {"windowsUser", windows_user_display_name()}};
 }
 
 void Service::register_methods() {
@@ -341,6 +342,32 @@ void Service::register_methods() {
     return store_->audit_page(std::max<int64_t>(0, p.value("offset", int64_t{0})), clamp_limit(p, 100, 1000));
   });
   r.on("audit.verify", [this](const json&) { return store_->verify_audit_chain(); });
+
+  // ---- hash libraries ----
+  r.on("libraries.list", [this](const json&) { return store_->list_hash_sets(); });
+  r.on("libraries.delete", [this](const json& p) {
+    const int64_t id = get_id(p, "libraryId");
+    std::string name;
+    for (const auto& l : store_->list_hash_sets())
+      if (l["id"] == id) name = l["name"].get<std::string>();
+    store_->delete_hash_set(id);
+    store_->audit(actor(), "library.deleted", {{"libraryId", id}, {"library", name}});
+    return json{{"ok", true}};
+  });
+  r.on("libraries.lookup", [this](const json& p) {
+    const std::string hex = normalize_hex(get_str(p, "value"));
+    const auto raw = from_hex(hex);
+    if (!raw || raw->empty()) throw Error(ErrorCode::InvalidArgument, "The hash must be hexadecimal (0-9, a-f).");
+    json out = json::array();
+    for (Algo a : algos_for_hex_length(hex.size())) {
+      const auto& info = algo_info(a);
+      if (info.family != AlgoFamily::Cryptographic || info.keyed) continue;
+      for (const auto& h : store_->known_lookup(a, *raw))
+        out.push_back({{"libraryId", h.set_id}, {"libraryName", h.set_name}, {"classification", h.classification},
+                       {"algorithm", std::string(info.key)}, {"fileName", h.name}});
+    }
+    return out;
+  });
 }
 
 }  // namespace hv

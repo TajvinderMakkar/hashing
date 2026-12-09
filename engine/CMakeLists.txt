@@ -51,6 +51,7 @@ add_library(hashvault_core STATIC
   core/src/hashers.cpp
   core/src/jobs.cpp
   core/src/json_views.cpp
+  core/src/library.cpp
   core/src/log.cpp
   core/src/manifest.cpp
   core/src/multi_hasher.cpp
@@ -92,6 +93,7 @@ if(HASHVAULT_BUILD_TESTS)
     tests/unit/test_walker.cpp
     tests/unit/test_store.cpp
     tests/unit/test_jobs.cpp
+    tests/unit/test_library.cpp
     tests/unit/test_rpc.cpp
     tests/unit/test_util.cpp
   )
