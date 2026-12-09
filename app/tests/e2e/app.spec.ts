@@ -2,7 +2,7 @@
 // Each run uses a fresh data folder, so nothing here depends on earlier state.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -160,6 +160,66 @@ test('hash library import flags known-bad files', async () => {
   await shot('10-known-bad');
 });
 
+test('image scan: exact and similar groups with thumbnails', async () => {
+  const fixtures = join(root, '..', 'engine', 'tests', 'data', 'images');
+  const photos = join(work, 'photos');
+  mkdirSync(photos, { recursive: true });
+  // base.png / base.bmp / base_lossless.webp hold the same pixels; base_q95.jpg is a lossy copy.
+  for (const f of ['base.png', 'base.bmp', 'base_lossless.webp', 'base_q95.jpg', 'pal.png', 'gray.png']) copyFileSync(join(fixtures, f), join(photos, f));
+  writeFileSync(join(photos, 'notes.txt'), 'not an image');
+
+  const r = await engine<any>('job.start', { kind: 'image_scan', params: { inputs: [photos], thumbnails: true } });
+  expect(r.ok, r.error?.message).toBe(true);
+  const job = await waitForJob(r.value.id);
+  expect(job.state).toBe('completed');
+  expect(job.summary.images).toMatchObject({ analysed: 6, exactGroups: 1, exactFiles: 3 });
+  expect(job.summary.images.similarFiles).toBeGreaterThanOrEqual(4);
+
+  await page.evaluate((id) => (location.hash = `#/job/${id}`), job.id);
+  await expect(page.getByText(/6 images analysed: 1 exact duplicate groups/)).toBeVisible();
+  await page.getByRole('button', { name: 'View groups' }).click();
+  await expect(page.getByRole('heading', { name: 'Image Analysis' })).toBeVisible();
+  await expect(page.getByText('Group 1')).toBeVisible();
+  // Thumbnails are served by the hv://thumb route and actually decode.
+  const thumb = page.locator('img[src^="hv://thumb/"]').first();
+  await expect(thumb).toBeVisible();
+  await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  await shot('18-image-groups-phash');
+
+  await page.locator('#img-algo').selectOption('pixel');
+  await expect(page.getByText('3 images', { exact: true })).toBeVisible();
+  await expect(page.getByText('base_lossless.webp')).toBeVisible();
+  await shot('19-image-groups-pixel');
+
+  // The thumbnail route serves only <64 hex>.webp files from the thumbs folder (probed from the
+  // main process: the renderer's CSP forbids fetch altogether).
+  const status = (u: string) => app.evaluate(({ net }, x) => net.fetch(x).then((res) => `${res.status} ${res.headers.get('content-type')}`, (e) => String(e)), u);
+  const src = await thumb.getAttribute('src');
+  expect(await status(src!)).toBe('200 image/webp');
+  expect(await status('hv://thumb/..%5C..%5Chashvault.db')).toMatch(/^404/);
+  expect(await status('hv://thumb/' + 'a'.repeat(64))).toMatch(/^404/);
+  expect(await status('hv://thumb/' + 'A'.repeat(64))).toMatch(/^404/);
+  expect(await page.evaluate(() => fetch('hv://thumb/x').then(() => 'reached', () => 'blocked'))).toBe('blocked');
+});
+
+test('compare two images: pixels, metadata and perceptual distances', async () => {
+  const photos = join(work, 'photos');
+  const r = await engine<any>('job.start', { kind: 'compare', params: { a: join(photos, 'base.png'), b: join(photos, 'base_q95.jpg'), algorithms: ['sha256'] } });
+  expect(r.ok, r.error?.message).toBe(true);
+  const job = await waitForJob(r.value.id);
+  const items: any = await engine('job.results', { jobId: job.id });
+  const img = items.value.items[0].detail.image;
+  expect(img.pixelEqual).toBe(false);
+  expect(img.distances.phash).toBeLessThanOrEqual(img.thresholds.phash);
+  await page.evaluate((id) => (location.hash = `#/job/${id}`), job.id);
+  await page.locator('tbody button[aria-expanded]').first().click();
+  await expect(page.getByText('Image comparison')).toBeVisible();
+  await expect(page.getByText('Pixels differ')).toBeVisible();
+  await page.getByText('Image comparison').scrollIntoViewIfNeeded();
+  await expect(page.getByRole('button', { name: 'pHash (DCT)' })).toBeVisible();
+  await shot('20-image-compare');
+});
+
 test('cases, batch jobs, reports, audit log and settings', async () => {
   await page.evaluate(() => (location.hash = '#/cases'));
   await page.getByRole('button', { name: 'New case' }).first().click();
@@ -235,6 +295,8 @@ test('Hindi, dark theme and text scaling', async () => {
 
 test('preferences survive a restart of the window', async () => {
   await page.locator('#theme-select').selectOption('dark');
+  // The preference is saved to the engine asynchronously; wait until it has landed.
+  await expect.poll(async () => ((await engine<any>('settings.get')).value?.ui?.theme)).toBe('dark');
   await page.reload();
   await expect(page.getByText('Engine Ready', { exact: false })).toBeVisible();
   await expect(page.locator('html')).toHaveClass(/dark/);

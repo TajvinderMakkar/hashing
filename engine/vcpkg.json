@@ -14,7 +14,13 @@
     "nlohmann-json",
     "spdlog",
     "cli11",
-    { "name": "libarchive", "default-features": false, "features": [ "bzip2", "lzma", "zstd" ] }
+    { "name": "libarchive", "default-features": false, "features": [ "bzip2", "lzma", "zstd" ] },
+    "libjpeg-turbo",
+    "libpng",
+    "libwebp",
+    { "name": "tiff", "default-features": false, "features": [ "jpeg", "zip", "lzma" ] },
+    "giflib",
+    { "name": "libheif", "default-features": false, "features": [ "libde265", "dav1d" ] }
   ],
   "features": {
     "tests": {

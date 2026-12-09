@@ -1,7 +1,6 @@
 # HashVault — Architecture & Plan (Phase 0)
 
-Status: **Phase 0 complete; questions resolved (§14).** No production code has been written yet.
-Date: 2026-12-08.
+Status: **Phases 0–3 complete** (engine, Electron app, image hashing). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
 
 This document covers what is in the project folder, the full UI inventory, every place dummy data must be replaced, the toolchain, the architecture, the CPU/CUDA compute-backend design, and the phased plan. Decisions I made with sensible defaults are marked **[Decision]**. Questions that need an answer are in §14.
 
@@ -490,3 +489,26 @@ Each phase ends with: build, run tests, run the app, short summary to you, git c
 - **Q4 — Prior attempt → archived** to `_archive/2026-12-08-previous-attempt/` (excluded from git). The three empty `c:AmanHashing*` folders were deleted.
 
 Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are store + UI work); PDF/DFXML reports in Phase 2; ZIP/ISO entries in Phase 1 (crypto over archive streams); PDQ in Phase 3.
+
+## 15. Implementation notes (differences from the plan)
+
+### Phase 3: image hashing (2026-12-09)
+
+The full specification, measured accuracy and limitations are in [docs/IMAGE_HASHING.md](docs/IMAGE_HASHING.md).
+
+- **PDQ uses Meta's vendored reference code**, not a reimplementation (BSD, `engine/third_party/pdq`). It matches all 8 reference hashes bit for bit.
+- **Formats:**
+  - BMP uses HashVault's own decoder, which handles core/info/V4/V5 headers, bitfields, RLE and embedded ICC.
+  - AVIF is decoded by libheif's dav1d plugin. The engine loads `heif-dav1d.dll` explicitly from its own folder and does not search the PATH.
+  - The x265 encoder (GPL) is not built.
+- **Default thresholds come from measurements:** aHash 5, dHash 8, pHash 10, wHash 9, PDQ 31. aHash and wHash have a small measured false-match rate, which the UI states.
+- **New engine pieces:**
+  - The `image_scan` job kind.
+  - The `params.image` option for `file_hash`.
+  - The RPC methods `similarity.groups` and `similarity.query`.
+  - SQLite schema v3, with an `image_hashes` table.
+  - WebP thumbnails under `<data dir>\thumbs`, served to the UI only by the `hv://thumb/<64 hex>` route.
+- **CSP:** `img-src` now allows the `hv:` scheme. Only HashVault's own protocol handler serves that scheme. Chromium did not match the narrower `hv://thumb` host-source.
+- **Not done in Phase 3:**
+  - TLSH: there is no vcpkg port, so it will be vendored from its Apache-2.0 source.
+  - Image hashes in PDF and CSV exports: they are already in the JSON export through each item's `detail`.

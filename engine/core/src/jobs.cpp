@@ -8,7 +8,9 @@
 
 #include "hashvault/error.h"
 #include "hashvault/file_hash.h"
+#include "hashvault/image_analysis.h"
 #include "hashvault/json_views.h"
+#include "hashvault/similarity.h"
 #include "hashvault/library.h"
 #include "hashvault/log.h"
 #include "hashvault/manifest.h"
@@ -171,7 +173,8 @@ bool is_folder(const std::filesystem::path& p) {
 }  // namespace
 
 // ------------------------------------------------------------------------------------
-JobManager::JobManager(Store& store, Notify notify) : store_(store), notify_(std::move(notify)) {
+JobManager::JobManager(Store& store, Notify notify, std::filesystem::path thumbs_dir)
+    : store_(store), notify_(std::move(notify)), thumbs_dir_(std::move(thumbs_dir)) {
   runner_ = std::thread([this] { runner_loop(); });
   ticker_ = std::thread([this] { ticker_loop(); });
 }
@@ -198,11 +201,20 @@ void JobManager::validate(const std::string& kind, const json& p, bool has_key) 
     parse_inputs(p);
     const auto algos = parse_algos(p.value("algorithms", json::array()));
     const uint64_t block = p.value("piecewiseBlockSize", uint64_t{0});
-    if (algos.empty() && block == 0) throw Error(ErrorCode::InvalidArgument, "Select at least one algorithm.");
+    const auto image = parse_image_options(p);
+    if (algos.empty() && block == 0 && !image) throw Error(ErrorCode::InvalidArgument, "Select at least one algorithm.");
     check_keyed(algos);
-    HashRequest r{algos, has_key ? std::vector<uint8_t>{1} : std::vector<uint8_t>{}, block};
-    validate_request(r);
+    if (!algos.empty() || block != 0) {
+      HashRequest r{algos, has_key ? std::vector<uint8_t>{1} : std::vector<uint8_t>{}, block};
+      validate_request(r);
+    }
     parse_walk(p);
+  } else if (kind == "image_scan") {
+    parse_inputs(p);
+    check_keyed(parse_algos(p.value("algorithms", json::array({"sha256"}))));
+    parse_walk(p);
+    for (const char* k : {"thumbnails", "detectByContent"})
+      if (p.contains(k) && !p[k].is_boolean()) throw Error(ErrorCode::InvalidArgument, std::string("\"") + k + "\" must be true or false.");
   } else if (kind == "verify_expected") {
     req_string(p, "path");
     const std::string hex = normalize_hex(req_string(p, "expected"));
@@ -230,6 +242,8 @@ void JobManager::validate(const std::string& kind, const json& p, bool has_key) 
     if (algos.empty()) throw Error(ErrorCode::InvalidArgument, "Select at least one algorithm.");
     check_keyed(algos);
     parse_walk(p);
+    if (p.contains("imageCompare") && !p["imageCompare"].is_boolean())
+      throw Error(ErrorCode::InvalidArgument, "\"imageCompare\" must be true or false.");
   } else if (kind == "library_import") {
     req_string(p, "path");
     const std::string name = req_string(p, "name");
@@ -475,9 +489,10 @@ namespace {
 
 // Processes `count` work items with per-drive concurrency. `root_of(i)` returns the folder
 // used to identify the drive; `work(i)` must handle its own per-item errors and may throw
-// Error(Cancelled).
+// Error(Cancelled). cpu_bound (image decoding) uses every hardware thread on solid-state and
+// network storage, and two on spinning/removable disks so decoding overlaps the next read.
 void run_parallel(JobControl& ctl, size_t count, const std::function<std::filesystem::path(size_t)>& root_of,
-                  const std::function<void(size_t)>& work) {
+                  const std::function<void(size_t)>& work, bool cpu_bound = false) {
   std::map<std::wstring, std::vector<size_t>> groups;
   std::map<std::wstring, std::wstring> volume_of_root;
   for (size_t i = 0; i < count; ++i) {
@@ -492,7 +507,12 @@ void run_parallel(JobControl& ctl, size_t count, const std::function<std::filesy
   std::vector<std::unique_ptr<std::atomic<size_t>>> cursors;
   for (auto& [vol, idx] : groups) {
     const StorageKind kind = classify_storage(vol.empty() ? std::filesystem::path(L"C:\\") : std::filesystem::path(vol));
-    const unsigned n = std::min<unsigned>(file_concurrency_for(kind), static_cast<unsigned>(idx.size()));
+    unsigned want = file_concurrency_for(kind);
+    if (cpu_bound) {
+      const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+      want = (kind == StorageKind::Rotational || kind == StorageKind::Removable) ? 2u : std::max(want, hw);
+    }
+    const unsigned n = std::min<unsigned>(want, static_cast<unsigned>(idx.size()));
     log::debug("io.group", {{"volume", wide_to_utf8(vol)}, {"storage", storage_kind_name(kind)}, {"files", idx.size()}, {"readers", n}});
     cursors.push_back(std::make_unique<std::atomic<size_t>>(0));
     auto* cur = cursors.back().get();
@@ -535,7 +555,7 @@ void JobManager::run(Active& j) {
     j.current = f;
   };
   // Records a finished item and updates counters.
-  const auto record = [&](ItemRow&& it) {
+  const auto record = [&](ItemRow&& it, std::optional<ImageRecord> image = std::nullopt) {
     it.job_id = j.row.id;
     it.finished_utc = now_ms();
     {
@@ -548,7 +568,11 @@ void JobManager::run(Active& j) {
     json brief = {{"jobId", j.row.id}, {"seq", it.seq}, {"path", it.path}, {"rel", it.rel}, {"status", it.status},
                   {"size", it.size ? json(*it.size) : json()}, {"error", it.error}, {"cached", it.cached},
                   {"digests", it.digests}};
-    store_.add_item(std::move(it));
+    if (image) {
+      image->job_id = j.row.id;
+      brief["image"] = true;
+    }
+    store_.add_item(std::move(it), std::move(image));
     notify_("job.item", brief);
   };
 
@@ -578,6 +602,9 @@ void JobManager::run(Active& j) {
       const bool use_cache = p.value("useCache", true) && req.piecewise_block_size == 0;
       const bool archive_entries = p.value("archiveEntries", false);
       const bool history = p.value("compareWithHistory", true);
+      const auto image_opts = parse_image_options(p);
+      const bool crypto = !req.algos.empty() || req.piecewise_block_size != 0;
+      std::atomic<int64_t> images_done{0}, image_errors{0};
 
       std::vector<WalkEntry> files;
       std::vector<WalkProblem> problems;
@@ -640,7 +667,7 @@ void JobManager::run(Active& j) {
               }
               if (all_cached) {
                 it.cached = true;
-              } else {
+              } else if (crypto) {
                 digests.clear();
                 const auto t0 = Clock::now();
                 FileHashResult r = hash_open_file(f, req, &j.ctl, [&](uint64_t n) {
@@ -668,6 +695,21 @@ void JobManager::run(Active& j) {
                   entries.push_back({{"path", en.path}, {"size", en.size}, {"digests", digests_json(en.digests)},
                                      {"error", en.error}});
                 detail["archive"] = {{"format", ar.format}, {"entries", entries}, {"error", ar.error}};
+              }
+              std::optional<ImageRecord> image_rec;
+              if (image_opts && it.status.empty() && looks_like_image(id.path)) {
+                set_current(it.path);
+                try {
+                  auto an = analyze_image_file(id.path, *image_opts, &j.ctl, thumbs_dir_);
+                  detail["image"] = std::move(an.detail);
+                  image_rec = std::move(an.record);
+                  ++images_done;
+                } catch (const Error& e) {
+                  if (e.code() == ErrorCode::Cancelled) throw;
+                  // The cryptographic result stands; only the image analysis failed.
+                  detail["image"] = {{"error", e.what()}, {"errorCode", std::string(error_code_name(e.code()))}};
+                  ++image_errors;
+                }
               }
               it.digests = digests_json(digests);
               if (it.status.empty()) {
@@ -710,6 +752,11 @@ void JobManager::run(Active& j) {
                 }
               }
               if (!detail.empty()) it.detail = detail;
+              const int64_t sz = static_cast<int64_t>(e.size);
+              if (static_cast<int64_t>(streamed) < sz) j.bytes_done += sz - static_cast<int64_t>(streamed);
+              streamed = e.size;
+              record(std::move(it), std::move(image_rec));
+              return;
             } catch (const Error& e) {
               if (e.code() == ErrorCode::Cancelled) throw;
               it.status = "error";
@@ -723,7 +770,137 @@ void JobManager::run(Active& j) {
             const int64_t sz = static_cast<int64_t>(e.size);
             if (static_cast<int64_t>(streamed) < sz) j.bytes_done += sz - static_cast<int64_t>(streamed);
             record(std::move(it));
-          });
+          },
+          image_opts.has_value());
+      if (image_opts) extra["images"] = {{"analysed", images_done.load()}, {"errors", image_errors.load()}};
+
+    } else if (j.row.kind == "image_scan") {
+      const auto inputs = parse_inputs(p);
+      const WalkOptions wopt = parse_walk(p);
+      const bool by_content = p.value("detectByContent", false);
+      const ImageOptions io{true, true, true, p.value("thumbnails", true)};
+      const HashRequest req{parse_algos(p.value("algorithms", json::array({"sha256"}))), j.hmac_key, 0};
+      // Files chosen one by one are always analysed; files found in folders are picked by
+      // extension (or by content with detectByContent, which finds renamed images).
+      std::unordered_set<std::wstring> chosen;
+      for (const auto& in : inputs)
+        if (!is_folder(in)) chosen.insert(upper_key(path_to_utf8(std::filesystem::absolute(in).lexically_normal())));
+      std::vector<WalkEntry> files;
+      std::vector<WalkProblem> problems;
+      int64_t skipped_ext = 0;
+      walk(inputs, wopt, &j.ctl,
+           [&](WalkEntry&& e) {
+             const auto key = upper_key(path_to_utf8(e.path));
+             if (!j.skip.empty() && j.skip.count(key)) return;
+             if (!by_content && !is_image_extension(e.path) && !chosen.count(key)) {
+               ++skipped_ext;
+               return;
+             }
+             ++j.files_total;
+             j.bytes_total += static_cast<int64_t>(e.size);
+             files.push_back(std::move(e));
+           },
+           [&](WalkProblem&& pr) { problems.push_back(std::move(pr)); });
+      j.files_total += static_cast<int64_t>(problems.size());
+      for (size_t k = 0; k < problems.size(); ++k) {
+        ItemRow it;
+        it.seq = static_cast<int64_t>(files.size() + k);
+        it.kind = "image";
+        it.path = path_to_utf8(problems[k].path);
+        it.status = "error";
+        it.error = problems[k].message;
+        record(std::move(it));
+      }
+      std::atomic<int64_t> non_images{0};
+      set_phase("analyzing");
+      run_parallel(
+          j.ctl, files.size(), [&](size_t i) { return files[i].root; },
+          [&](size_t i) {
+            const WalkEntry& e = files[i];
+            ItemRow it;
+            it.seq = static_cast<int64_t>(i);
+            it.kind = "image";
+            it.path = path_to_utf8(e.path);
+            it.rel = e.relative;
+            it.size = static_cast<int64_t>(e.size);
+            it.mtime = e.mtime;
+            set_current(it.path);
+            uint64_t streamed = 0;
+            std::optional<ImageRecord> rec;
+            try {
+              if (by_content && !is_image_extension(e.path) && !chosen.count(upper_key(it.path)) &&
+                  sniff_image_file(e.path) == ImageFormat::Unknown) {
+                ++non_images;  // not an image: not part of this scan
+                ++j.files_done;
+                j.bytes_done += static_cast<int64_t>(e.size);
+                return;
+              }
+              const auto t0 = Clock::now();
+              InputFile f = InputFile::open(e.path);
+              const auto& id = f.identity();
+              it.path = path_to_utf8(id.path);
+              it.size = static_cast<int64_t>(id.size);
+              it.mtime = id.mtime;
+              DigestList digests;
+              if (!req.algos.empty()) {
+                FileHashResult r = hash_open_file(f, req, &j.ctl, [&](uint64_t n) {
+                  streamed += n;
+                  j.bytes_done += static_cast<int64_t>(n);
+                });
+                if (r.changed_during_read)
+                  throw Error(ErrorCode::ChangedDuringRead,
+                              "The file was modified while it was being read, so this result is not reliable.");
+                digests = r.digests;
+              }
+              auto an = analyze_image_file(id.path, io, &j.ctl, thumbs_dir_);
+              it.seconds = std::chrono::duration<double>(Clock::now() - t0).count();
+              it.status = "ok";
+              it.digests = digests_json(digests);
+              json detail = {{"image", std::move(an.detail)}};
+              if (store_.has_hash_sets() && !digests.empty()) {
+                json known = known_matches(store_, digests);
+                if (!known.empty()) {
+                  bool bad = false;
+                  for (const auto& k : known) bad |= k["classification"] == "known_bad";
+                  ++(bad ? j.known_bad : j.known_good);
+                  detail["known"] = std::move(known);
+                }
+              }
+              it.detail = std::move(detail);
+              rec = std::move(an.record);
+            } catch (const Error& ex) {
+              if (ex.code() == ErrorCode::Cancelled) throw;
+              it.status = "error";
+              it.error = ex.what();
+              it.detail = {{"errorCode", std::string(error_code_name(ex.code()))}};
+            } catch (const std::exception& ex) {
+              it.status = "error";
+              it.error = std::string("Internal error: ") + ex.what();
+              log::error("job.item_internal_error", {{"path", it.path}, {"error", ex.what()}});
+            }
+            if (streamed < e.size) j.bytes_done += static_cast<int64_t>(e.size - streamed);
+            record(std::move(it), std::move(rec));
+          },
+          true);
+      // Duplicate overview for the job summary (the Image Analysis screen explores it further).
+      set_phase("grouping");
+      store_.flush();
+      const auto recs = store_.image_records({j.row.id, std::nullopt});
+      const auto exact = group_images(recs, "pixel", 0, 0, &j.ctl);
+      const int near_thr = default_threshold(PerceptualAlgo::PHash);
+      const auto similar = group_images(recs, "phash", near_thr, 0, &j.ctl);
+      size_t exact_files = 0, near_files = 0;
+      for (const auto& g : exact.groups) exact_files += g.size();
+      for (const auto& g : similar.groups) near_files += g.size();
+      extra["images"] = {{"analysed", recs.size()},
+                         {"nonImages", non_images.load()},
+                         {"skippedByExtension", skipped_ext},
+                         {"exactGroups", exact.groups.size()},
+                         {"exactFiles", exact_files},
+                         {"similarGroups", similar.groups.size()},
+                         {"similarFiles", near_files},
+                         {"similarAlgorithm", "phash"},
+                         {"similarThreshold", near_thr}};
 
     } else if (j.row.kind == "verify_expected") {
       const auto path = path_from_utf8(p["path"].get<std::string>());
@@ -940,6 +1117,18 @@ void JobManager::run(Active& j) {
         json detail = {{"a", {{"path", path_to_utf8(ra.id.path)}, {"size", ra.id.size}, {"digests", digests_json(ra.digests)}}},
                        {"b", {{"path", path_to_utf8(rb.id.path)}, {"size", rb.id.size}, {"digests", digests_json(rb.digests)}}},
                        {"identical", identical}};
+        if (p.value("imageCompare", true) && looks_like_image(ra.id.path) && looks_like_image(rb.id.path)) {
+          set_phase("analyzing");
+          try {
+            const ImageOptions io{true, true, true, true};
+            const auto ia = analyze_image_file(ra.id.path, io, &j.ctl, thumbs_dir_);
+            const auto ib = analyze_image_file(rb.id.path, io, &j.ctl, thumbs_dir_);
+            detail["image"] = image_compare_json(ia, ib);
+          } catch (const Error& e) {
+            if (e.code() == ErrorCode::Cancelled) throw;
+            detail["image"] = {{"error", e.what()}, {"errorCode", std::string(error_code_name(e.code()))}};
+          }
+        }
         if (!identical && p.value("byteDiff", true)) {
           set_phase("comparing");
           j.bytes_total += static_cast<int64_t>(sa);

@@ -29,6 +29,12 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(CLI11 CONFIG REQUIRED)
 find_package(LibArchive REQUIRED)
+find_package(JPEG REQUIRED)
+find_package(PNG CONFIG REQUIRED)
+find_package(WebP CONFIG REQUIRED)
+find_package(TIFF REQUIRED)
+find_package(GIF REQUIRED)
+find_package(libheif CONFIG REQUIRED)
 
 # ---------------- common compile settings ----------------
 add_library(hv_compile_options INTERFACE)
@@ -41,6 +47,16 @@ target_link_options(hv_compile_options INTERFACE /guard:cf /DYNAMICBASE /HIGHENT
 
 configure_file(core/include/hashvault/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/hashvault/version.h @ONLY)
 
+# ---------------- PDQ (vendored, BSD; Meta ThreatExchange) ----------------
+add_library(hv_pdq STATIC
+  third_party/pdq/pdq/cpp/common/pdqhashtypes.cpp
+  third_party/pdq/pdq/cpp/downscaling/downscaling.cpp
+  third_party/pdq/pdq/cpp/hashing/pdqhashing.cpp
+  third_party/pdq/pdq/cpp/hashing/torben.cpp
+)
+target_include_directories(hv_pdq SYSTEM PUBLIC third_party/pdq)
+target_compile_options(hv_pdq PRIVATE /W0 /utf-8 /EHsc /guard:cf)  # third-party code: not held to /W4 /WX
+
 # ---------------- hashvault_core ----------------
 add_library(hashvault_core STATIC
   core/src/algorithms.cpp
@@ -49,6 +65,11 @@ add_library(hashvault_core STATIC
   core/src/file_hash.cpp
   core/src/file_reader.cpp
   core/src/hashers.cpp
+  core/src/image.cpp
+  core/src/image_analysis.cpp
+  core/src/image_decode.cpp
+  core/src/image_meta.cpp
+  core/src/image_simd_avx2.cpp
   core/src/jobs.cpp
   core/src/json_views.cpp
   core/src/library.cpp
@@ -58,6 +79,7 @@ add_library(hashvault_core STATIC
   core/src/probe.cpp
   core/src/rpc.cpp
   core/src/service.cpp
+  core/src/similarity.cpp
   core/src/sqlite.cpp
   core/src/store.cpp
   core/src/system_info.cpp
@@ -69,8 +91,11 @@ target_link_libraries(hashvault_core
   PUBLIC  hv_compile_options nlohmann_json::nlohmann_json
   PRIVATE OpenSSL::Crypto BLAKE3::blake3 xxHash::xxhash zlib-ng::zlib Crc32c::crc32c TBB::tbb
           unofficial::sqlite3::sqlite3 spdlog::spdlog LibArchive::LibArchive
+          JPEG::JPEG PNG::PNG WebP::webp WebP::webpdemux TIFF::TIFF GIF::GIF heif hv_pdq
           secur32 shell32 ole32)
 target_compile_definitions(hashvault_core PRIVATE HV_CRC32C_VERSION="${Crc32c_VERSION}")
+# AVX2 kernels: compiled for AVX2, called only after a CPUID check (scalar fallback otherwise).
+set_source_files_properties(core/src/image_simd_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 
 # ---------------- hashvault_engine (the sidecar executable) ----------------
 add_executable(hashvault_engine app/main.cpp app/hashvault_engine.manifest)
@@ -81,6 +106,20 @@ set_target_properties(hashvault_engine PROPERTIES VS_DEBUGGER_COMMAND_ARGUMENTS 
 install(TARGETS hashvault_engine RUNTIME DESTINATION .)
 install(FILES $<TARGET_RUNTIME_DLLS:hashvault_engine> DESTINATION .)
 
+# libheif's AV1 (AVIF) decoder is a plugin DLL loaded at run time from the executable's folder;
+# it and its dav1d dependency are not import-linked, so copy and install them explicitly.
+set(HV_HEIF_PLUGIN_FILES
+  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/plugins/libheif/heif-dav1d.dll"
+  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/dav1d.dll")
+function(hv_copy_heif_plugins target)
+  foreach(f IN LISTS HV_HEIF_PLUGIN_FILES)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${f}" "$<TARGET_FILE_DIR:${target}>")
+  endforeach()
+endfunction()
+hv_copy_heif_plugins(hashvault_engine)
+install(FILES ${HV_HEIF_PLUGIN_FILES} DESTINATION .)
+
 # ---------------- tests ----------------
 if(HASHVAULT_BUILD_TESTS)
   enable_testing()
@@ -89,6 +128,10 @@ if(HASHVAULT_BUILD_TESTS)
     tests/unit/test_vectors.cpp
     tests/unit/test_multi_hasher.cpp
     tests/unit/test_files.cpp
+    tests/unit/test_image.cpp
+    tests/unit/test_image_jobs.cpp
+    tests/unit/test_similarity.cpp
+    tests/unit/image_test_util.cpp
     tests/unit/test_manifest.cpp
     tests/unit/test_walker.cpp
     tests/unit/test_store.cpp
@@ -98,10 +141,19 @@ if(HASHVAULT_BUILD_TESTS)
     tests/unit/test_util.cpp
   )
   target_include_directories(hashvault_tests PRIVATE tests/unit)
-  target_link_libraries(hashvault_tests PRIVATE hashvault_core GTest::gtest GTest::gtest_main OpenSSL::Crypto)
+  target_link_libraries(hashvault_tests PRIVATE hashvault_core GTest::gtest GTest::gtest_main OpenSSL::Crypto JPEG::JPEG)
   target_compile_definitions(hashvault_tests PRIVATE
     HV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
     HV_BLAKE3_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/blake3_test_vectors.json")
+  hv_copy_heif_plugins(hashvault_tests)
+
+  find_package(benchmark CONFIG REQUIRED)
+  add_executable(hashvault_bench tests/bench/bench_image.cpp tests/unit/image_test_util.cpp)
+  target_include_directories(hashvault_bench PRIVATE tests/unit)
+  target_link_libraries(hashvault_bench PRIVATE hashvault_core benchmark::benchmark benchmark::benchmark_main JPEG::JPEG)
+  target_compile_definitions(hashvault_bench PRIVATE HV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  hv_copy_heif_plugins(hashvault_bench)
+
   include(GoogleTest)
   gtest_discover_tests(hashvault_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 600)
 endif()

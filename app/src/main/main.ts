@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
 import { existsSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -15,7 +15,8 @@ const CSP = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data:",
+  // hv: is served only by our own protocol handler (app files and hv://thumb/<hex>).
+  "img-src 'self' data: hv:",
   "font-src 'self'",
   "connect-src 'none'",
   "object-src 'none'",
@@ -59,9 +60,30 @@ function fail(e: unknown): IpcResult<never> {
   return { ok: false, error: { message: msg, kind: 'Error' } };
 }
 
+// Thumbnails the engine wrote for analysed images: hv://thumb/<pixel sha-256 hex>.
+// Only a strict 64-hex name is accepted, so the path cannot leave the thumbs folder.
+const thumbsRoot = resolve(dataDir, 'thumbs');
+async function serveThumb(pathname: string): Promise<Response> {
+  const m = /^\/([0-9a-f]{64})(?:\.webp)?$/.exec(pathname);
+  if (!m) return new Response('Not found', { status: 404 });
+  const hex = m[1]!;
+  const file = join(thumbsRoot, hex.slice(0, 2), hex + '.webp');
+  if (!file.startsWith(thumbsRoot + sep) || !existsSync(file)) return new Response('Not found', { status: 404 });
+  try {
+    const body = await readFile(file);
+    return new Response(body, {
+      status: 200,
+      headers: { 'Content-Type': 'image/webp', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400, immutable' },
+    });
+  } catch {
+    return new Response('Not found', { status: 404 });
+  }
+}
+
 function serveApp(): void {
   protocol.handle('hv', async (req) => {
     const url = new URL(req.url);
+    if (url.host === 'thumb') return serveThumb(url.pathname);
     if (url.host !== 'app') return new Response('Not found', { status: 404 });
     let rel = decodeURIComponent(url.pathname);
     if (rel === '/' || rel === '') rel = '/index.html';

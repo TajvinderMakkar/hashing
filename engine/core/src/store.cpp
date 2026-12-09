@@ -17,7 +17,31 @@ int64_t now_ms() {
 
 namespace {
 
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
+
+// v3: image hashes. 64-bit perceptual hashes are stored as INTEGER (same bits, signed);
+// SHA-256 and PDQ values as 32-byte BLOBs.
+constexpr const char* kSchemaV3 = R"sql(
+CREATE TABLE image_hashes(
+  item_id      INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  job_id       INTEGER NOT NULL,
+  format       TEXT NOT NULL,
+  width        INTEGER NOT NULL,
+  height       INTEGER NOT NULL,
+  frames       INTEGER NOT NULL DEFAULT 1,
+  pixel_sha256 BLOB,
+  meta_sha256  BLOB,
+  ahash        INTEGER,
+  dhash        INTEGER,
+  phash        INTEGER,
+  whash        INTEGER,
+  pdq          BLOB,
+  pdq_quality  INTEGER,
+  thumb        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX image_hashes_job ON image_hashes(job_id);
+CREATE INDEX image_hashes_pixel ON image_hashes(pixel_sha256);
+)sql";
 
 // v2: hash libraries. Digests are stored as raw bytes; (value, algo) leads the key so a
 // lookup is one index seek even with hundreds of millions of NSRL rows.
@@ -244,6 +268,12 @@ void Store::migrate(sql::Db& db) {
     sql::Transaction t(db);
     db.exec(kSchemaV2);
     db.exec("PRAGMA user_version = 2");
+    t.commit();
+  }
+  if (ver < 3) {
+    sql::Transaction t(db);
+    db.exec(kSchemaV3);
+    db.exec("PRAGMA user_version = 3");
     t.commit();
   }
   // Imports that never finished (engine crashed or was killed) leave partial sets behind.
@@ -482,6 +512,7 @@ void Store::delete_job(int64_t id) {
     s.bind(1, id).run();
     if (db.changes() == 0) throw Error(ErrorCode::InvalidArgument, "Only finished jobs can be deleted.");
   });
+  ++image_version_;  // its image rows went with it (ON DELETE CASCADE)
 }
 
 int Store::mark_interrupted_jobs() {
@@ -493,8 +524,8 @@ int Store::mark_interrupted_jobs() {
 }
 
 // ---------------- items ----------------
-void Store::add_item(ItemRow r) {
-  enqueue([r = std::move(r)](sql::Db& db) {
+void Store::add_item(ItemRow r, std::optional<ImageRecord> image) {
+  enqueue([this, r = std::move(r), image = std::move(image)](sql::Db& db) {
     sql::Stmt s(db,
                 "INSERT INTO items(job_id,seq,kind,path,rel,size,mtime,status,error,cached,seconds,finished_utc,"
                 "digests,detail) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
@@ -513,7 +544,92 @@ void Store::add_item(ItemRow r) {
         d.run();
       }
     }
+    if (image) {
+      sql::Stmt s2(db,
+                   "INSERT INTO image_hashes(item_id,job_id,format,width,height,frames,pixel_sha256,meta_sha256,ahash,dhash,"
+                   "phash,whash,pdq,pdq_quality,thumb) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)");
+      s2.bind(1, id).bind(2, r.job_id).bind(3, image->format).bind(4, int64_t{image->width}).bind(5, int64_t{image->height});
+      s2.bind(6, int64_t{image->frames});
+      auto blob32 = [&](int i, const std::optional<Hash256>& h) {
+        if (h) s2.bind_blob(i, h->data(), h->size());
+        else s2.bind_null(i);
+      };
+      blob32(7, image->pixel);
+      blob32(8, image->meta);
+      if (image->perceptual) {
+        const auto& p = *image->perceptual;
+        s2.bind(9, static_cast<int64_t>(p.ahash)).bind(10, static_cast<int64_t>(p.dhash));
+        s2.bind(11, static_cast<int64_t>(p.phash)).bind(12, static_cast<int64_t>(p.whash));
+        s2.bind_blob(13, p.pdq.data(), p.pdq.size()).bind(14, int64_t{p.pdq_quality});
+      } else {
+        for (int i = 9; i <= 14; ++i) s2.bind_null(i);
+      }
+      s2.bind(15, image->thumb ? 1 : 0);
+      s2.run();
+      ++image_version_;
+    }
   });
+}
+
+namespace {
+
+constexpr const char* kImageCols =
+    "h.item_id,h.job_id,i.path,h.format,h.width,h.height,h.frames,h.pixel_sha256,h.meta_sha256,h.ahash,h.dhash,h.phash,"
+    "h.whash,h.pdq,h.pdq_quality,h.thumb";
+
+ImageRecord read_image(sql::Stmt& s) {
+  ImageRecord r;
+  r.item_id = s.i64(0);
+  r.job_id = s.i64(1);
+  r.path = s.text(2);
+  r.format = s.text(3);
+  r.width = static_cast<uint32_t>(s.i64(4));
+  r.height = static_cast<uint32_t>(s.i64(5));
+  r.frames = static_cast<uint32_t>(s.i64(6));
+  auto h32 = [&](int c) -> std::optional<Hash256> {
+    if (s.is_null(c)) return std::nullopt;
+    const auto b = s.blob(c);
+    if (b.size() != 32) return std::nullopt;
+    Hash256 h;
+    std::copy(b.begin(), b.end(), h.begin());
+    return h;
+  };
+  r.pixel = h32(7);
+  r.meta = h32(8);
+  if (!s.is_null(9)) {
+    PerceptualHashes p;
+    p.ahash = static_cast<uint64_t>(s.i64(9));
+    p.dhash = static_cast<uint64_t>(s.i64(10));
+    p.phash = static_cast<uint64_t>(s.i64(11));
+    p.whash = static_cast<uint64_t>(s.i64(12));
+    if (auto pdq = h32(13)) p.pdq = *pdq;
+    p.pdq_quality = static_cast<int>(s.i64(14));
+    r.perceptual = p;
+  }
+  r.thumb = s.i64(15) != 0;
+  return r;
+}
+
+}  // namespace
+
+std::vector<ImageRecord> Store::image_records(const ImageScope& scope) {
+  std::lock_guard lk(reader_m_);
+  sql::Stmt s(*reader_db_, std::string("SELECT ") + kImageCols +
+                               " FROM image_hashes h JOIN items i ON i.id=h.item_id JOIN jobs j ON j.id=h.job_id"
+                               " WHERE (?1 IS NULL OR h.job_id=?1) AND (?2 IS NULL OR j.case_id=?2) ORDER BY h.item_id");
+  s.bind(1, scope.job_id).bind(2, scope.case_id);
+  std::vector<ImageRecord> out;
+  while (s.step()) out.push_back(read_image(s));
+  return out;
+}
+
+std::optional<ImageRecord> Store::image_record(int64_t item_id) {
+  std::lock_guard lk(reader_m_);
+  sql::Stmt s(*reader_db_, std::string("SELECT ") + kImageCols +
+                               " FROM image_hashes h JOIN items i ON i.id=h.item_id WHERE h.item_id=?1");
+  s.bind(1, item_id);
+  if (!s.step()) return std::nullopt;
+  return read_image(s);
 }
 
 Store::ItemPage Store::items(int64_t job_id, int64_t offset, int limit, const std::string& status) {

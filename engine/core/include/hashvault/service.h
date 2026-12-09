@@ -2,7 +2,9 @@
 // The engine's RPC surface: owns the store and job manager and registers every method.
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "hashvault/jobs.h"
 #include "hashvault/rpc.h"
@@ -27,8 +29,17 @@ class Service {
  private:
   void register_methods();
   json engine_info();
+  // Image records of a scope, cached until the store's image rows change.
+  std::shared_ptr<const std::vector<ImageRecord>> image_records(const ImageScope& scope);
 
   ServiceConfig cfg_;
+  std::mutex image_cache_m_;
+  struct ImageCacheEntry {
+    ImageScope scope;
+    int64_t version = -1;
+    std::shared_ptr<const std::vector<ImageRecord>> recs;
+  };
+  std::vector<ImageCacheEntry> image_cache_;  // most recent first, at most 4
   RpcServer& rpc_;
   std::unique_ptr<Store> store_;
   std::unique_ptr<JobManager> jobs_;

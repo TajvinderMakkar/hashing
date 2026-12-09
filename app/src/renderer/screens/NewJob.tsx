@@ -160,6 +160,9 @@ export function NewJob() {
   const [exclude, setExclude] = useState('');
   const [hidden, setHidden] = useState(false);
   const [system, setSystem] = useState(false);
+  const [imgPixel, setImgPixel] = useState(false);
+  const [imgMeta, setImgMeta] = useState(false);
+  const [imgPerceptual, setImgPerceptual] = useState(false);
   const [output, setOutput] = useState<OutputFormat>('none');
   const [help, setHelp] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -212,7 +215,9 @@ export function NewJob() {
   const totalFiles = queue.reduce((n, p) => n + (p.isDir ? p.entries ?? 0 : 1), 0);
   const problems: string[] = [];
   if (queue.length === 0) problems.push(t('new.needFiles', 'Add at least one file or folder.'));
-  if (selected.length === 0 && block === 0) problems.push(t('new.needAlgo', 'Select at least one algorithm.'));
+  const imageAny = imgPixel || imgMeta || imgPerceptual;
+  const hasImages = queue.some((p) => p.category === 'image' || p.isDir);
+  if (selected.length === 0 && block === 0 && !imageAny) problems.push(t('new.needAlgo', 'Select at least one algorithm.'));
   if (keyedSelected && !hmacKey) problems.push(t('new.needKey', 'Enter the HMAC secret key, or clear the HMAC options.'));
   if (keyedSelected && hmacHex && !/^[0-9a-fA-F\s]+$/.test(hmacKey)) problems.push(t('new.keyHex', 'The HMAC key is marked as hexadecimal but contains other characters.'));
 
@@ -235,6 +240,7 @@ export function NewJob() {
           archiveEntries: hasArchives && archiveEntries,
           compareWithHistory: history,
           walk: { recursive, include: splitPatterns(include), exclude: splitPatterns(exclude), includeHidden: hidden, includeSystem: system },
+          ...(imageAny ? { image: { pixel: imgPixel, metadata: imgMeta, perceptual: imgPerceptual } } : {}),
         },
       });
       setHmacKey('');
@@ -477,6 +483,31 @@ export function NewJob() {
                       {block > 0 && <span className={`font-body text-label-sm ${T2}`}>{t('new.blockNote', 'Piecewise hashing always reads the file (the rehash cache is not used).')}</span>}
                     </div>
                   </div>
+                </div>
+              </details>
+
+              <details open={imageAny || (hasImages && queue.every((p) => p.category === 'image'))} className={`border ${BO} rounded`}>
+                <summary className={`min-h-[44px] px-md py-sm ${SUBTLE} font-title text-title-lg ${T1} cursor-pointer flex items-center justify-between`}>
+                  <span>{t('new.catF', 'F. Image Content Hashing (Pixels, Metadata, Similarity)')}</span>
+                  <span className={`font-label text-label-sm ${T2}`}>{t('new.selected', '{n} selected', { n: [imgPixel, imgMeta, imgPerceptual].filter(Boolean).length })}</span>
+                </summary>
+                <div className="p-md flex flex-col gap-sm">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-sm">
+                    {([
+                      ['pixel', imgPixel, setImgPixel, t('new.imgPixel', 'Raw pixel hash'), t('new.imgPixelText', 'SHA-256 of the decoded pixels. Equal when two files show exactly the same picture, even if the file format or metadata differs.')],
+                      ['metadata', imgMeta, setImgMeta, t('new.imgMeta', 'EXIF / metadata hash'), t('new.imgMetaText', 'SHA-256 of the embedded EXIF, XMP, ICC and text blocks, so metadata edits can be told apart from picture edits.')],
+                      ['perceptual', imgPerceptual, setImgPerceptual, t('new.imgPerceptual', 'Perceptual hashes'), t('new.imgPerceptualText', 'pHash, dHash, aHash, wHash and PDQ fingerprints that stay close when an image is resized or recompressed. Used to find similar images.')],
+                    ] as const).map(([k, on, set, title, text]) => (
+                      <label key={k} className={`flex items-start gap-sm p-sm rounded border ${BO} cursor-pointer`}>
+                        <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} className="mt-1 text-primary focus:ring-accent" />
+                        <div>
+                          <div className={`font-label text-label-md ${T1}`}>{title}</div>
+                          <div className={`font-body text-label-sm ${T2}`}>{text}</div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  <p className={`font-body text-label-sm ${T2}`}>{t('new.imgNote', 'Applies to JPEG, PNG, GIF, BMP, TIFF, WebP, HEIC and AVIF files; other files get only the file hashes. Perceptual hashes are not cryptographic: they show likeness, not identity.')}</p>
                 </div>
               </details>
 

@@ -98,6 +98,10 @@ std::string Stmt::text(int c) const {
   const auto* p = reinterpret_cast<const char*>(sqlite3_column_text(s_, c));
   return p ? std::string(p, static_cast<size_t>(sqlite3_column_bytes(s_, c))) : std::string();
 }
+std::vector<uint8_t> Stmt::blob(int c) const {
+  const auto* p = static_cast<const uint8_t*>(sqlite3_column_blob(s_, c));
+  return p ? std::vector<uint8_t>(p, p + sqlite3_column_bytes(s_, c)) : std::vector<uint8_t>();
+}
 bool Stmt::is_null(int c) const { return sqlite3_column_type(s_, c) == SQLITE_NULL; }
 
 Transaction::Transaction(Db& db) : db_(db) { db_.exec("BEGIN IMMEDIATE"); }

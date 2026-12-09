@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "hashvault/algorithms.h"
+#include "hashvault/image.h"
 
 namespace hv {
 
@@ -90,6 +91,21 @@ struct KnownHit {
   std::string name;
 };
 
+// Image hashes of one result item (table image_hashes), the source of the similarity index.
+struct ImageRecord {
+  int64_t item_id = 0, job_id = 0;
+  std::string path;                  // read from items; ignored on insert
+  std::string format;
+  uint32_t width = 0, height = 0, frames = 1;
+  std::optional<Hash256> pixel, meta;
+  std::optional<PerceptualHashes> perceptual;
+  bool thumb = false;                // a thumbnail exists for `pixel` in the thumbnail folder
+};
+
+struct ImageScope {
+  std::optional<int64_t> job_id, case_id;  // both empty = every image ever hashed
+};
+
 class Store {
  public:
   explicit Store(const std::filesystem::path& db_file);
@@ -117,7 +133,8 @@ class Store {
   int mark_interrupted_jobs();  // running/paused/queued at startup -> interrupted
 
   // Items.
-  void add_item(ItemRow item);  // async; item.id is assigned by the database
+  // async; item.id is assigned by the database. `image` (optional) is stored with it.
+  void add_item(ItemRow item, std::optional<ImageRecord> image = std::nullopt);
   struct ItemPage {
     std::vector<ItemRow> items;
     int64_t total = 0;
@@ -145,6 +162,12 @@ class Store {
   json list_hash_sets();
   bool has_hash_sets() const { return complete_sets_.load() > 0; }
   std::vector<KnownHit> known_lookup(Algo a, const std::vector<uint8_t>& value);
+
+  // Image hashes.
+  std::vector<ImageRecord> image_records(const ImageScope& scope);
+  std::optional<ImageRecord> image_record(int64_t item_id);
+  // Changes whenever image rows are added or removed (cache key for similarity indexes).
+  int64_t image_version() const { return image_version_.load(); }
 
   // Dashboard metrics since a point in time (client's local midnight).
   json stats(int64_t since_utc_ms);
@@ -177,6 +200,7 @@ class Store {
   bool busy_ = false;
   bool stop_ = false;
   std::atomic<int64_t> complete_sets_{0};
+  std::atomic<int64_t> image_version_{0};
   std::thread writer_;
 };
 

@@ -16,6 +16,12 @@ const walk = z
     includeSystem: z.boolean().optional(),
   })
   .strict();
+const imageOptions = z
+  .object({ pixel: z.boolean().optional(), metadata: z.boolean().optional(), perceptual: z.boolean().optional(), thumbnail: z.boolean().optional() })
+  .strict();
+export const perceptualAlgos = ['phash', 'dhash', 'ahash', 'whash', 'pdq'] as const;
+const similarityAlgo = z.enum(['pixel', ...perceptualAlgos]);
+const imageScope = z.object({ jobId: id.optional(), caseId: id.optional() }).strict();
 
 export const jobParams = {
   file_hash: z
@@ -27,6 +33,16 @@ export const jobParams = {
       archiveEntries: z.boolean().optional(),
       compareWithHistory: z.boolean().optional(),
       walk: walk.optional(),
+      image: imageOptions.optional(),
+    })
+    .strict(),
+  image_scan: z
+    .object({
+      inputs: z.array(pathStr).min(1).max(100000),
+      algorithms: z.array(algoKey).max(20).optional(),
+      thumbnails: z.boolean().optional(),
+      detectByContent: z.boolean().optional(),
+      walk: walk.optional(),
     })
     .strict(),
   verify_expected: z.object({ path: pathStr, expected: text(1024), algorithm: algoKey.optional() }).strict(),
@@ -34,7 +50,7 @@ export const jobParams = {
     .object({ manifest: pathStr, baseDir: pathStr.optional(), algorithm: algoKey.optional(), detectNew: z.boolean().optional() })
     .strict(),
   compare: z
-    .object({ a: pathStr, b: pathStr, algorithms: z.array(algoKey).max(20).optional(), byteDiff: z.boolean().optional(), walk: walk.optional() })
+    .object({ a: pathStr, b: pathStr, algorithms: z.array(algoKey).max(20).optional(), byteDiff: z.boolean().optional(), imageCompare: z.boolean().optional(), walk: walk.optional() })
     .strict(),
   library_import: z
     .object({ path: pathStr, name: text(200), classification: z.enum(['known_good', 'known_bad', 'unknown']), format: z.enum(['auto', 'nsrl', 'list']).optional() })
@@ -44,6 +60,7 @@ export type JobKind = keyof typeof jobParams;
 
 const jobStart = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('file_hash'), params: jobParams.file_hash, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
+  z.object({ kind: z.literal('image_scan'), params: jobParams.image_scan, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
   z.object({ kind: z.literal('verify_expected'), params: jobParams.verify_expected, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
   z.object({ kind: z.literal('verify_manifest'), params: jobParams.verify_manifest, caseId: id.nullable().optional() }).strict(),
   z.object({ kind: z.literal('compare'), params: jobParams.compare, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
@@ -85,6 +102,28 @@ export const engineMethods = {
   'libraries.list': empty,
   'libraries.delete': z.object({ libraryId: id }).strict(),
   'libraries.lookup': z.object({ value: text(256) }).strict(),
+  'similarity.groups': z
+    .object({
+      scope: imageScope.optional(),
+      algorithm: similarityAlgo.optional(),
+      maxDistance: z.number().int().min(0).max(256).optional(),
+      minPdqQuality: z.number().int().min(0).max(100).optional(),
+      ...page,
+    })
+    .strict(),
+  'similarity.query': z
+    .object({
+      itemId: id.optional(),
+      path: pathStr.optional(),
+      hash: z.string().regex(/^[0-9a-fA-F]{16}$|^[0-9a-fA-F]{64}$/).optional(),
+      algorithm: similarityAlgo.optional(),
+      maxDistance: z.number().int().min(0).max(256).optional(),
+      minPdqQuality: z.number().int().min(0).max(100).optional(),
+      scope: imageScope.optional(),
+      limit: z.number().int().min(1).max(5000).optional(),
+    })
+    .strict()
+    .refine((o) => [o.itemId, o.path, o.hash].filter((v) => v !== undefined).length === 1, 'Give exactly one of itemId, path or hash.'),
 } as const;
 export type EngineMethod = keyof typeof engineMethods;
 

@@ -53,7 +53,7 @@ export interface EngineHealth {
 }
 
 export type JobState = 'queued' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed' | 'interrupted';
-export type JobKind = 'file_hash' | 'verify_expected' | 'verify_manifest' | 'compare' | 'library_import';
+export type JobKind = 'file_hash' | 'image_scan' | 'verify_expected' | 'verify_manifest' | 'compare' | 'library_import';
 
 export interface Job {
   id: number;
@@ -83,7 +83,7 @@ export interface Item {
   id: number;
   jobId: number;
   seq: number;
-  kind: 'file' | 'archive' | 'manifest_entry' | 'compare_pair';
+  kind: 'file' | 'archive' | 'manifest_entry' | 'compare_pair' | 'image';
   path: string;
   rel: string;
   size: number | null;
@@ -159,6 +159,90 @@ export interface LibraryHit {
   classification: Library['classification'];
   algorithm: string;
   fileName: string;
+}
+
+// ---- images (engine/core/src/image_analysis.cpp) ----
+export type PerceptualAlgo = 'phash' | 'dhash' | 'ahash' | 'whash' | 'pdq';
+export type SimilarityAlgo = 'pixel' | PerceptualAlgo;
+
+export interface ImagePerceptual {
+  ahash: string;
+  dhash: string;
+  phash: string;
+  whash: string;
+  pdq: string;
+  pdqQuality: number;
+}
+
+export interface ImageDetail {
+  format: string;
+  width: number;
+  height: number;
+  frames: number;
+  bitDepth: number;
+  channels: number;
+  orientation: number;
+  notes: string[];
+  pixelSha256?: string;
+  metadataSha256?: string | null;
+  metadata?: { kind: string; size: number }[];
+  exif?: { make: string; model: string; software: string; dateTimeOriginal: string; dateTime: string } | null;
+  perceptual?: ImagePerceptual;
+  thumbnail?: string | null;
+  error?: string;
+  errorCode?: string;
+}
+
+export interface ImageCompare {
+  a: ImageDetail;
+  b: ImageDetail;
+  sameDimensions: boolean;
+  pixelEqual: boolean | null;
+  metadataEqual: boolean | null;
+  distances?: Record<PerceptualAlgo, number>;
+  thresholds?: Record<PerceptualAlgo, number>;
+  bits?: Record<PerceptualAlgo, number>;
+  error?: string;
+}
+
+export interface SimilarMember {
+  itemId: number;
+  jobId: number;
+  path: string;
+  format: string;
+  width: number;
+  height: number;
+  thumbnail: string | null;
+  distance: number;
+}
+
+export interface SimilarGroup {
+  index: number;
+  size: number;
+  maxDistance: number;
+  truncated: boolean;
+  members: SimilarMember[];
+}
+
+export interface SimilarityGroups {
+  algorithm: SimilarityAlgo;
+  maxDistance: number;
+  images: number;
+  considered: number;
+  totalGroups: number;
+  totalFiles: number;
+  groups: SimilarGroup[];
+}
+
+export interface SimilarityQuery {
+  algorithm: SimilarityAlgo;
+  maxDistance: number;
+  query: { path?: string; image?: ImageDetail; hash?: string } & Partial<SimilarMember>;
+  searched: number;
+  found: number;
+  usedIndex: boolean;
+  truncated: boolean;
+  hits: SimilarMember[];
 }
 
 export interface ManifestInfo {

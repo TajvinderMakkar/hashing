@@ -5,7 +5,8 @@ import { baseName } from './format';
 export function jobTitle(j: Job, t: T): string {
   const p = j.params ?? {};
   switch (j.kind) {
-    case 'file_hash': {
+    case 'file_hash':
+    case 'image_scan': {
       const inputs: string[] = p.inputs ?? [];
       if (inputs.length === 0) return j.displayId;
       return inputs.length === 1 ? baseName(inputs[0]!) : t('job.titleMany', '{first} and {n} more', { first: baseName(inputs[0]!), n: inputs.length - 1 });
@@ -27,6 +28,7 @@ export function jobKindLabel(kind: string, t: T): string {
   return (
     {
       file_hash: t('kind.file_hash', 'Hash files'),
+      image_scan: t('kind.image_scan', 'Image scan'),
       verify_expected: t('kind.verify_expected', 'Verify expected hash'),
       verify_manifest: t('kind.verify_manifest', 'Verify checksum file'),
       compare: t('kind.compare', 'Compare'),
@@ -52,6 +54,6 @@ export function jobAlgorithms(j: Job): string[] {
   const p = j.params ?? {};
   if (Array.isArray(p.algorithms)) return p.algorithms;
   if (typeof p.algorithm === 'string') return [p.algorithm];
-  if (j.kind === 'compare') return ['sha256'];
+  if (j.kind === 'compare' || j.kind === 'image_scan') return ['sha256'];
   return [];
 }

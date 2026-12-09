@@ -6,10 +6,14 @@
 //
 // Job kinds and their params (JSON):
 //   file_hash       { inputs:[path], algorithms:[key], piecewiseBlockSize?, useCache?, archiveEntries?,
-//                     compareWithHistory?, walk:{recursive, include[], exclude[], includeHidden, includeSystem} }
+//                     compareWithHistory?, walk:{recursive, include[], exclude[], includeHidden, includeSystem},
+//                     image?:{pixel, metadata, perceptual, thumbnail} }   (image hashes for image files)
+//   image_scan      { inputs:[path], algorithms?:[key] (default sha256), walk?, thumbnails? (default true),
+//                     detectByContent? (default false: pick images by extension) }
 //   verify_expected { path, expected, algorithm? }   (algorithm auto-detected from digest length)
 //   verify_manifest { manifest, baseDir?, algorithm?, detectNew? }
-//   compare         { a, b, algorithms? }            (two files or two folders)
+//   compare         { a, b, algorithms?, imageCompare? } (two files or two folders; two images are also
+//                                                       compared by pixels, metadata and perceptual hashes)
 //   library_import  { path, name, classification: known_good|known_bad|unknown, format?: auto|nsrl|list }
 // The HMAC key is passed separately and is never stored, logged or echoed back.
 #include <nlohmann/json.hpp>
@@ -17,6 +21,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -35,7 +40,8 @@ using Notify = std::function<void(const std::string& method, const json& params)
 
 class JobManager {
  public:
-  JobManager(Store& store, Notify notify);
+  // thumbs_dir: where image thumbnails are written (empty = no thumbnails).
+  JobManager(Store& store, Notify notify, std::filesystem::path thumbs_dir = {});
   ~JobManager();
   JobManager(const JobManager&) = delete;
   JobManager& operator=(const JobManager&) = delete;
@@ -68,6 +74,7 @@ class JobManager {
 
   Store& store_;
   Notify notify_;
+  std::filesystem::path thumbs_dir_;
   std::mutex m_;
   std::condition_variable cv_;
   std::deque<std::shared_ptr<Active>> queue_;

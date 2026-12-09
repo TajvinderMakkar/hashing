@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace hv::sql {
 
@@ -40,6 +41,7 @@ class Stmt {
   int64_t i64(int col) const;
   double f64(int col) const;
   std::string text(int col) const;
+  std::vector<uint8_t> blob(int col) const;
   bool is_null(int col) const;
   std::optional<int64_t> opt_i64(int col) const { return is_null(col) ? std::nullopt : std::optional(i64(col)); }
   std::optional<std::string> opt_text(int col) const { return is_null(col) ? std::nullopt : std::optional(text(col)); }

@@ -6,11 +6,14 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <bit>
 #include <set>
 
 #include "hashvault/error.h"
 #include "hashvault/export.h"
+#include "hashvault/image_analysis.h"
 #include "hashvault/json_views.h"
+#include "hashvault/similarity.h"
 #include "hashvault/log.h"
 #include "hashvault/manifest.h"
 #include "hashvault/multi_hasher.h"
@@ -77,7 +80,76 @@ json algorithms_json() {
   return out;
 }
 
+// ---- similarity helpers ----
+ImageScope read_scope(const json& p) {
+  ImageScope s;
+  if (!p.contains("scope") || p["scope"].is_null()) return s;
+  const auto& o = p["scope"];
+  if (!o.is_object()) throw Error(ErrorCode::InvalidArgument, "\"scope\" must be an object.");
+  if (o.contains("jobId") && o["jobId"].is_number_integer()) s.job_id = o["jobId"].get<int64_t>();
+  if (o.contains("caseId") && o["caseId"].is_number_integer()) s.case_id = o["caseId"].get<int64_t>();
+  return s;
+}
+
+std::string read_similarity_algorithm(const json& p) {
+  const std::string a = p.value("algorithm", std::string("phash"));
+  if (a != "pixel" && !parse_perceptual(a))
+    throw Error(ErrorCode::InvalidArgument, "Unknown similarity algorithm \"" + a + "\" (use pixel, ahash, dhash, phash, whash or pdq).");
+  return a;
+}
+
+int read_max_distance(const json& p, const std::string& algo) {
+  if (algo == "pixel") return 0;
+  const auto a = *parse_perceptual(algo);
+  if (!p.contains("maxDistance") || p["maxDistance"].is_null()) return default_threshold(a);
+  if (!p["maxDistance"].is_number_integer()) throw Error(ErrorCode::InvalidArgument, "\"maxDistance\" must be a whole number.");
+  const int d = p["maxDistance"].get<int>();
+  if (d < 0 || d > perceptual_bits(a)) throw Error(ErrorCode::InvalidArgument, "\"maxDistance\" is out of range for " + algo + ".");
+  return d;
+}
+
+int record_distance(const ImageRecord& a, const ImageRecord& b, const std::string& algo) {
+  if (algo == "pixel") return 0;
+  const auto al = *parse_perceptual(algo);
+  uint64_t x[4], y[4];
+  if (!perceptual_words(a, al, 0, x) || !perceptual_words(b, al, 0, y)) return -1;
+  int d = 0;
+  for (int w = 0; w < perceptual_bits(al) / 64; ++w) d += std::popcount(x[w] ^ y[w]);
+  return d;
+}
+
+json member_json(const ImageRecord& r, int distance) {
+  return {{"itemId", r.item_id},
+          {"jobId", r.job_id},
+          {"path", r.path},
+          {"format", r.format},
+          {"width", r.width},
+          {"height", r.height},
+          {"thumbnail", (r.thumb && r.pixel) ? json(to_hex(*r.pixel)) : json(nullptr)},
+          {"distance", distance}};
+}
+
 }  // namespace
+
+std::shared_ptr<const std::vector<ImageRecord>> Service::image_records(const ImageScope& scope) {
+  // Version first, then flush: rows counted in `version` are committed and visible below.
+  const int64_t version = store_->image_version();
+  store_->flush();
+  std::lock_guard lk(image_cache_m_);
+  auto same = [&](const ImageCacheEntry& e) { return e.scope.job_id == scope.job_id && e.scope.case_id == scope.case_id; };
+  for (size_t i = 0; i < image_cache_.size(); ++i)
+    if (same(image_cache_[i]) && image_cache_[i].version == version) {
+      auto hit = image_cache_[i];
+      image_cache_.erase(image_cache_.begin() + static_cast<std::ptrdiff_t>(i));
+      image_cache_.insert(image_cache_.begin(), hit);
+      return hit.recs;
+    }
+  auto recs = std::make_shared<const std::vector<ImageRecord>>(store_->image_records(scope));
+  std::erase_if(image_cache_, same);
+  image_cache_.insert(image_cache_.begin(), ImageCacheEntry{scope, version, recs});
+  if (image_cache_.size() > 4) image_cache_.resize(4);
+  return recs;
+}
 
 std::filesystem::path default_data_dir() {
   PWSTR p = nullptr;
@@ -101,7 +173,8 @@ Service::Service(const ServiceConfig& cfg, RpcServer& rpc) : cfg_(cfg), rpc_(rpc
   store_ = std::make_unique<Store>(cfg_.data_dir / L"hashvault.db");
   const int interrupted = store_->mark_interrupted_jobs();
   if (interrupted > 0) log::warn("jobs.interrupted_at_startup", {{"count", interrupted}});
-  jobs_ = std::make_unique<JobManager>(*store_, [this](const std::string& m, const json& p) { rpc_.notify(m, p); });
+  jobs_ = std::make_unique<JobManager>(*store_, [this](const std::string& m, const json& p) { rpc_.notify(m, p); },
+                                       cfg_.data_dir / L"thumbs");
   store_->audit(actor(), "engine.started", {{"version", cfg_.version}});
   register_methods();
 }
@@ -367,6 +440,122 @@ void Service::register_methods() {
                        {"algorithm", std::string(info.key)}, {"fileName", h.name}});
     }
     return out;
+  });
+
+  // ---- image similarity ----
+  // Duplicate groups: identical pixels ("pixel") or perceptual hashes within maxDistance,
+  // connected transitively (single linkage). Paged by group, largest first.
+  r.on("similarity.groups", [this](const json& p) {
+    const ImageScope scope = read_scope(p);
+    const std::string algo = read_similarity_algorithm(p);
+    const int maxd = read_max_distance(p, algo);
+    const int min_q = std::clamp(p.value("minPdqQuality", 50), 0, 100);
+    const auto recs = image_records(scope);
+    const auto g = group_images(*recs, algo, maxd, min_q, nullptr);
+    const size_t offset = static_cast<size_t>(std::max(0, p.value("offset", 0)));
+    const size_t limit = static_cast<size_t>(clamp_limit(p, 50, 500));
+    constexpr size_t kMaxMembers = 200;
+    size_t files = 0;
+    for (const auto& grp : g.groups) files += grp.size();
+    json groups = json::array();
+    for (size_t gi = offset; gi < g.groups.size() && groups.size() < limit; ++gi) {
+      const auto& m = g.groups[gi];
+      const ImageRecord& rep = (*recs)[m[0]];
+      json members = json::array();
+      int worst = 0;
+      for (size_t k = 0; k < m.size(); ++k) {
+        const int d = record_distance(rep, (*recs)[m[k]], algo);
+        worst = std::max(worst, d);
+        if (k < kMaxMembers) members.push_back(member_json((*recs)[m[k]], d));
+      }
+      groups.push_back({{"index", gi}, {"size", m.size()}, {"maxDistance", worst}, {"truncated", m.size() > kMaxMembers}, {"members", members}});
+    }
+    return json{{"algorithm", algo},          {"maxDistance", maxd},           {"images", recs->size()},
+                {"considered", g.considered}, {"totalGroups", g.groups.size()}, {"totalFiles", files},
+                {"groups", groups}};
+  });
+
+  // Images similar to one query image: an analysed result (itemId), a file (path) or a hash value.
+  r.on("similarity.query", [this](const json& p) {
+    const ImageScope scope = read_scope(p);
+    const std::string algo = read_similarity_algorithm(p);
+    const int maxd = read_max_distance(p, algo);
+    const int min_q = std::clamp(p.value("minPdqQuality", 50), 0, 100);
+    const size_t limit = static_cast<size_t>(clamp_limit(p, 100, 1000));
+    ImageRecord q;
+    json qj = json::object();
+    if (p.contains("itemId")) {
+      auto r = store_->image_record(get_id(p, "itemId"));
+      if (!r) throw Error(ErrorCode::NotFound, "This result has no image hashes.");
+      q = *r;
+      qj = member_json(q, 0);
+    } else if (p.contains("path")) {
+      const auto path = path_from_utf8(get_str(p, "path"));
+      auto an = analyze_image_file(path, ImageOptions{true, true, true, true}, nullptr, cfg_.data_dir / L"thumbs");
+      q = an.record;
+      q.item_id = -1;
+      qj = {{"path", path_to_utf8(path)}, {"image", an.detail}};
+    } else if (p.contains("hash")) {
+      const std::string hex = normalize_hex(get_str(p, "hash"));
+      q.item_id = -1;
+      if (algo == "pixel" || algo == "pdq") {
+        const auto b = from_hex(hex);
+        if (!b || b->size() != 32) throw Error(ErrorCode::InvalidArgument, "A " + algo + " hash has 64 hex digits.");
+        Hash256 h;
+        std::copy(b->begin(), b->end(), h.begin());
+        if (algo == "pixel") {
+          q.pixel = h;
+        } else {
+          q.perceptual = PerceptualHashes{};
+          q.perceptual->pdq = h;
+          q.perceptual->pdq_quality = 100;
+        }
+      } else {
+        const auto v = parse_hex64(hex);
+        if (!v) throw Error(ErrorCode::InvalidArgument, "A " + algo + " hash has 16 hex digits.");
+        q.perceptual = PerceptualHashes{};
+        auto& ph = *q.perceptual;
+        (algo == "ahash" ? ph.ahash : algo == "dhash" ? ph.dhash : algo == "phash" ? ph.phash : ph.whash) = *v;
+      }
+      qj = {{"hash", hex}};
+    } else {
+      throw Error(ErrorCode::InvalidArgument, "Give \"itemId\", \"path\" or \"hash\".");
+    }
+    const auto recs = image_records(scope);
+    json hits = json::array();
+    size_t searched = 0, found = 0;
+    bool used_index = false;
+    if (algo == "pixel") {
+      if (!q.pixel) throw Error(ErrorCode::InvalidArgument, "The query image has no pixel hash.");
+      for (const auto& r : *recs) {
+        if (!r.pixel) continue;
+        ++searched;
+        if (*r.pixel == *q.pixel && r.item_id != q.item_id && found++ < limit) hits.push_back(member_json(r, 0));
+      }
+    } else {
+      const auto al = *parse_perceptual(algo);
+      const int words = perceptual_bits(al) / 64;
+      uint64_t qw[4];
+      if (!perceptual_words(q, al, 0, qw)) throw Error(ErrorCode::InvalidArgument, "The query image has no " + algo + " hash.");
+      std::vector<uint64_t> data;
+      std::vector<size_t> map;
+      uint64_t w[4];
+      for (size_t i = 0; i < recs->size(); ++i)
+        if (perceptual_words((*recs)[i], al, min_q, w)) {
+          data.insert(data.end(), w, w + words);
+          map.push_back(i);
+        }
+      searched = map.size();
+      HammingIndex idx(words, std::move(data));
+      used_index = idx.uses_index(maxd);
+      for (const auto& h : idx.query(qw, maxd)) {
+        const auto& r = (*recs)[map[h.index]];
+        if (r.item_id == q.item_id) continue;
+        if (found++ < limit) hits.push_back(member_json(r, h.distance));
+      }
+    }
+    return json{{"algorithm", algo}, {"maxDistance", maxd}, {"query", qj},       {"searched", searched},
+                {"found", found},    {"usedIndex", used_index}, {"truncated", found > limit}, {"hits", hits}};
   });
 }
 

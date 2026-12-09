@@ -1,0 +1,42 @@
+{
+  "alpha": {
+    "ahash": "0f6f6f6008d0f0f9",
+    "channels": 4,
+    "dhash": "d79f9fcdf1a1111b",
+    "height": 45,
+    "phash": "e891b95e1f74940b",
+    "pixelSha256": "239509eb444ef1ccf4e546dc6f1ef9778e84d0bf53a40255a65ae86ede204fbb",
+    "whash": "0f6f6f6008d0f0f9",
+    "width": 70
+  },
+  "base": {
+    "ahash": "006063671970f9fd",
+    "channels": 3,
+    "dhash": "d78f8fcdf1e1d1bb",
+    "height": 45,
+    "phash": "c8312d5e1f25bd0b",
+    "pixelSha256": "b970c337afc5566c64f56b76a92faf5e914367c566c321b4efa7740b06a62c55",
+    "whash": "0060636f38f8f8fd",
+    "width": 70
+  },
+  "gray": {
+    "ahash": "006063671970f9fd",
+    "channels": 3,
+    "dhash": "d78f8fcdf1e1d1bb",
+    "height": 45,
+    "phash": "c8312d5e1f25bd0b",
+    "pixelSha256": "06d3cf72cdae15c8949c6947b7a8e2c2f9328963aa55ac168f4342909fa7f56d",
+    "whash": "0060636f38f8f8fd",
+    "width": 70
+  },
+  "pal": {
+    "ahash": "13939373f3723272",
+    "channels": 3,
+    "dhash": "aa2a2a4a4a4a4242",
+    "height": 45,
+    "phash": "a73a1c0163159f3f",
+    "pixelSha256": "8e200058cb4602b8f1008bbc5dc01ff5e954d92ba1080ae68fb045c2ed76ae2d",
+    "whash": "13931373f3723272",
+    "width": 70
+  }
+}

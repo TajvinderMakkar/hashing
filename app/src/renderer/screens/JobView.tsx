@@ -13,6 +13,7 @@ import { jobAlgorithms, jobKindLabel, jobTitle } from '../lib/jobs';
 import { href, navigate } from '../router';
 import { useApp } from '../store/app';
 import { classificationMeta } from './Libraries';
+import { ImageComparePanel, ImageDetailPanel, Thumb } from '../components/image';
 
 const PAGE = 200;
 
@@ -64,7 +65,7 @@ function LivePanel({ job, live }: { job: Job; live: LiveJob | undefined }) {
       toast('error', errorMessage(e));
     }
   };
-  const phase = { scanning: t('phase.scanning', 'Finding files…'), hashing: t('phase.hashing', 'Hashing'), comparing: t('phase.comparing', 'Comparing bytes'), finished: t('phase.finished', 'Finishing'), importing: t('phase.importing', 'Importing hashes'), queued: t('phase.queued', 'Waiting in queue') }[l?.phase ?? 'queued'] ?? l?.phase;
+  const phase = { scanning: t('phase.scanning', 'Finding files…'), hashing: t('phase.hashing', 'Hashing'), comparing: t('phase.comparing', 'Comparing bytes'), finished: t('phase.finished', 'Finishing'), importing: t('phase.importing', 'Importing hashes'), analyzing: t('phase.analyzing', 'Analysing images'), grouping: t('phase.grouping', 'Finding duplicate and similar images'), queued: t('phase.queued', 'Waiting in queue') }[l?.phase ?? 'queued'] ?? l?.phase;
   return (
     <section aria-label={t('job.progressAria', 'Job progress')} className={`${SURF} p-lg flex flex-col gap-md`}>
       <div className="flex flex-wrap items-center justify-between gap-md">
@@ -216,6 +217,7 @@ function DetailView({ item, job, onAck }: { item: Item; job: Job; onAck: () => v
             {d.movedTo && <div className={`md:col-span-2 font-label text-label-md ${T1}`}>{t('job.movedTo', 'Same content found in B at: {p}', { p: d.movedTo })}</div>}
           </div>
         )}
+        {d.image && (item.kind === 'compare_pair' ? <ImageComparePanel cmp={d.image} /> : <ImageDetailPanel image={d.image} />)}
         {d.piecewise && (
           <div className={`p-md rounded ${SUBTLE} border ${BO} flex flex-col gap-xs`}>
             <div className={`font-label text-label-md ${T1}`}>{t('job.piecewise', 'Piecewise hashing: {n} blocks of {s}', { n: formatNumber(d.piecewise.blockCount, loc), s: formatBytes(d.piecewise.blockSize, loc) })}</div>
@@ -412,6 +414,22 @@ export function JobView({ id, exportFormat }: { id: number; exportFormat?: strin
         </Alert>
       )}
 
+      {job.kind === 'image_scan' && job.state === 'completed' && job.summary?.images && (
+        <Alert tone="info" icon="photo_library"
+          title={t('job.imgScanTitle', '{n} images analysed: {e} exact duplicate groups, {s} groups of similar images', {
+            n: formatNumber(job.summary.images.analysed, loc), e: formatNumber(job.summary.images.exactGroups, loc), s: formatNumber(job.summary.images.similarGroups, loc) })}
+          action={<Button kind="primary" icon="photo_library" onClick={() => navigate('images', undefined, { job: String(job.id) })}>{t('job.viewGroups', 'View groups')}</Button>}>
+          {t('job.imgScanText', '{ef} files have an exact pixel duplicate; {sf} files are within pHash distance {thr} of another. {ni} files were not images.', {
+            ef: formatNumber(job.summary.images.exactFiles, loc), sf: formatNumber(job.summary.images.similarFiles, loc), thr: job.summary.images.similarThreshold,
+            ni: formatNumber((job.summary.images.nonImages ?? 0) + (job.summary.images.skippedByExtension ?? 0), loc) })}
+        </Alert>
+      )}
+      {job.kind === 'file_hash' && job.state === 'completed' && (job.summary?.images?.errors ?? 0) > 0 && (
+        <Alert tone="warning" icon="broken_image" title={t('job.imgErrors', '{n} images could not be decoded for image analysis', { n: job.summary.images.errors })}>
+          {t('job.imgErrorsText', 'Their file hashes are complete. Open a file to see why its image analysis failed.')}
+        </Alert>
+      )}
+
       {openMismatches.length > 0 && (
         <Alert tone="error" icon="cancel"
           title={openMismatches.length === 1 ? t('job.mmTitle', '✕ Mismatch Detected: {name}', { name: baseName(openMismatches[0]!.path) }) : t('job.mmTitleMany', '✕ {n} Mismatches Detected', { n: openMismatches.length })}
@@ -457,12 +475,18 @@ export function JobView({ id, exportFormat }: { id: number; exportFormat?: strin
                 return (
                   <tr key={it.id} className={`${it.status === 'mismatch' ? 'bg-error-container/20' : ''} ${open ? 'bg-info-container/30' : ''}`}>
                     <td className="px-md py-md max-w-[360px]">
+                      <div className="flex items-start gap-sm">
+                      {it.detail?.image?.thumbnail && <Thumb hex={it.detail.image.thumbnail} alt={baseName(it.path)} size={64} />}
+                      <div className="min-w-0">
                       <button type="button" onClick={() => setOpenItem(open ? null : it.id)} aria-expanded={open}
                         className={`text-left font-label text-label-md ${T1} hover:underline ${FV} break-all`}>
                         <Icon name={open ? 'expand_less' : 'expand_more'} size={18} /> {it.rel || baseName(it.path)}
                       </button>
                       <div className={`font-body text-label-sm ${T2} tabular-nums`}>{formatBytes(it.size, loc)} • {utcString(it.finishedUtc)}{it.cached ? ` • ${t('job.cached', 'cached')}` : ''}</div>
                       {it.error && <div className="font-label text-label-sm text-error break-words">{it.error}</div>}
+                      {it.detail?.image?.error && <div className="font-label text-label-sm text-warning break-words">{t('job.imgItemError', 'Image analysis failed: {e}', { e: it.detail.image.error })}</div>}
+                      </div>
+                      </div>
                     </td>
                     <td className={`px-md py-md font-label text-label-md ${T2}`}>{p ? algoName(p[0]) : '—'}{extra > 0 ? ` ${t('job.more', '+{n} more', { n: extra })}` : ''}</td>
                     <td className={`px-md py-md font-mono text-mono-sm ${T1} tabular-nums`}>{p ? <HashText value={p[1]} /> : '—'}</td>

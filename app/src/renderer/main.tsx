@@ -9,6 +9,7 @@ import { AuditLog } from './screens/AuditLog';
 import { BatchJobs } from './screens/BatchJobs';
 import { Cases } from './screens/Cases';
 import { Dashboard } from './screens/Dashboard';
+import { ImageAnalysis } from './screens/ImageAnalysis';
 import { JobView, LatestResults } from './screens/JobView';
 import { Libraries } from './screens/Libraries';
 import { NewJob } from './screens/NewJob';
@@ -46,6 +47,11 @@ function Screen() {
       return <Reports />;
     case 'libraries':
       return <Libraries />;
+    case 'images': {
+      const j = Number(route.query.get('job'));
+      const jobId = Number.isInteger(j) && j > 0 ? j : undefined;
+      return <ImageAnalysis key={jobId ?? 0} jobId={jobId} />;
+    }
     case 'audit':
       return <AuditLog />;
     case 'settings':
