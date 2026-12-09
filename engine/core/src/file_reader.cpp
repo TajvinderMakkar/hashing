@@ -72,9 +72,13 @@ uint64_t InputFile::read_all(size_t chunk, JobControl* ctl, const Sink& sink) {
   if (chunk == 0 || chunk > (1u << 30)) throw Error(ErrorCode::InvalidArgument, "Invalid chunk size");
   const std::string shown = path_to_utf8(id_.path);
 
+  // A file smaller than the chunk needs only a buffer one byte larger than itself: the read
+  // comes back short, which ends the loop without another read. Buffers are not zero-filled.
+  // (Allocating and clearing two 4 MiB buffers per file made small files ~2 ms each.)
+  if (id_.size < chunk) chunk = std::max<size_t>(4096, (static_cast<size_t>(id_.size) + 1 + 4095) & ~size_t{4095});
   Slot slots[2];
   for (auto& s : slots) {
-    s.buf = std::make_unique<uint8_t[]>(chunk);
+    s.buf = std::make_unique_for_overwrite<uint8_t[]>(chunk);
     s.event.reset(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!s.event.valid()) throw win32_error(::GetLastError(), "read", shown);
   }

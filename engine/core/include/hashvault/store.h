@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "hashvault/algorithms.h"
@@ -34,6 +35,7 @@ int64_t now_ms();  // Unix epoch milliseconds, UTC
 
 namespace sql {
 class Db;
+class Stmt;
 }
 
 struct JobRow {
@@ -160,9 +162,19 @@ class Store {
   int mark_interrupted_jobs();  // running/paused/queued at startup -> interrupted
 
   // Items.
+  // Lookup of the latest earlier result for the item's path and an algorithm (other jobs only).
+  using PriorLookup = std::function<std::optional<PriorRecord>(Algo)>;
+  // Optional callbacks run on the writer thread. `before` may change the row
+  // (status, detail) using the history lookup; `after` sees the stored row.
+  // Comparing with history here, rather than on a reader thread, avoids reading
+  // the items table while this very job is writing to it (Phase 6).
+  struct ItemHooks {
+    std::function<void(ItemRow&, const PriorLookup&)> before;
+    std::function<void(const ItemRow&)> after;
+  };
   // async; item.id is assigned by the database. `image` / `video` (optional) are stored with it.
   void add_item(ItemRow item, std::optional<ImageRecord> image = std::nullopt,
-                std::optional<VideoRecord> video = std::nullopt);
+                std::optional<VideoRecord> video = std::nullopt, ItemHooks hooks = {});
   struct ItemPage {
     std::vector<ItemRow> items;
     int64_t total = 0;
@@ -225,6 +237,18 @@ class Store {
   std::unique_ptr<sql::Db> writer_db_;
   std::unique_ptr<sql::Db> reader_db_;
   std::mutex reader_m_;
+
+  // Per-file lookups (cache, history, hash libraries) run on every reader
+  // thread, so they use a pool of read connections with prepared statements
+  // kept open instead of the single shared reader (Phase 6).
+  struct Lookup;
+  class LookupLease;
+  LookupLease lease();
+  std::mutex lookup_m_;
+  std::vector<std::unique_ptr<Lookup>> lookups_;  // idle connections
+  // Writer thread only: statements run once per item stay prepared.
+  std::unordered_map<const char*, std::unique_ptr<sql::Stmt>> writer_stmts_;
+  sql::Stmt& writer_stmt(sql::Db& db, const char* sql);
 
   std::mutex q_m_;
   std::condition_variable q_cv_, idle_cv_;

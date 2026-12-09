@@ -255,6 +255,65 @@ ItemRow Store::read_item_row(void* p) {
   return r;
 }
 
+// The latest earlier result for a path and algorithm, from any other job.
+constexpr const char* kPriorSql =
+    "SELECT d.value, i.size, i.mtime, j.display_id, i.finished_utc FROM items i "
+    "JOIN digests d ON d.item_id=i.id JOIN jobs j ON j.id=i.job_id "
+    "WHERE i.path=?1 AND d.algo=?2 AND i.job_id<>?3 AND i.kind='file' AND i.status<>'error' "
+    "ORDER BY i.id DESC LIMIT 1";
+
+struct Store::Lookup {
+  explicit Lookup(const std::filesystem::path& f)
+      : db(f),
+        cache(db, "SELECT value FROM file_cache WHERE path=?1 AND algo=?2 AND size=?3 AND mtime=?4"),
+        prior(db, kPriorSql),
+        known(db,
+              "SELECT k.set_id, h.name, h.classification, k.name FROM known_hashes k JOIN hash_sets h ON h.id=k.set_id "
+              "WHERE k.value=?1 AND k.algo=?2 AND h.complete=1 ORDER BY h.classification='known_bad' DESC, h.id") {}
+  sql::Db db;
+  sql::Stmt cache, prior, known;
+};
+
+// Borrows an idle lookup connection and returns it on destruction. Resetting
+// the statement on return ends its read transaction so the WAL can checkpoint.
+class Store::LookupLease {
+ public:
+  LookupLease(Store& s, std::unique_ptr<Lookup> l) : s_(s), l_(std::move(l)) {}
+  LookupLease(LookupLease&&) = default;
+  ~LookupLease() {
+    if (!l_) return;
+    l_->cache.reset();
+    l_->prior.reset();
+    l_->known.reset();
+    std::lock_guard lk(s_.lookup_m_);
+    s_.lookups_.push_back(std::move(l_));
+  }
+  Lookup* operator->() { return l_.get(); }
+
+ private:
+  Store& s_;
+  std::unique_ptr<Lookup> l_;
+};
+
+Store::LookupLease Store::lease() {
+  {
+    std::lock_guard lk(lookup_m_);
+    if (!lookups_.empty()) {
+      auto l = std::move(lookups_.back());
+      lookups_.pop_back();
+      return LookupLease(*this, std::move(l));
+    }
+  }
+  return LookupLease(*this, std::make_unique<Lookup>(file_));
+}
+
+sql::Stmt& Store::writer_stmt(sql::Db& db, const char* sql) {
+  auto& p = writer_stmts_[sql];
+  if (!p) p = std::make_unique<sql::Stmt>(db, sql);
+  p->reset();  // clears any state left by an operation that threw part-way
+  return *p;
+}
+
 Store::Store(const std::filesystem::path& db_file) : file_(db_file) {
   std::error_code ec;
   std::filesystem::create_directories(db_file.parent_path(), ec);
@@ -554,11 +613,23 @@ int Store::mark_interrupted_jobs() {
 }
 
 // ---------------- items ----------------
-void Store::add_item(ItemRow r, std::optional<ImageRecord> image, std::optional<VideoRecord> video) {
-  enqueue([this, r = std::move(r), image = std::move(image), video = std::move(video)](sql::Db& db) {
-    sql::Stmt s(db,
-                "INSERT INTO items(job_id,seq,kind,path,rel,size,mtime,status,error,cached,seconds,finished_utc,"
-                "digests,detail) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
+void Store::add_item(ItemRow r, std::optional<ImageRecord> image, std::optional<VideoRecord> video, ItemHooks hooks) {
+  enqueue([this, r = std::move(r), image = std::move(image), video = std::move(video),
+           hooks = std::move(hooks)](sql::Db& db) mutable {
+    if (hooks.before) {
+      const PriorLookup prior = [&](Algo a) -> std::optional<PriorRecord> {
+        auto& q = writer_stmt(db, kPriorSql);
+        q.bind(1, r.path).bind(2, std::string(algo_info(a).key)).bind(3, r.job_id);
+        std::optional<PriorRecord> out;
+        if (q.step()) out = PriorRecord{q.text(0), q.opt_i64(1), q.opt_i64(2), q.text(3), q.i64(4)};
+        q.reset();
+        return out;
+      };
+      hooks.before(r, prior);
+    }
+    auto& s = writer_stmt(db,
+                          "INSERT INTO items(job_id,seq,kind,path,rel,size,mtime,status,error,cached,seconds,"
+                          "finished_utc,digests,detail) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
     s.bind(1, r.job_id).bind(2, r.seq).bind(3, r.kind).bind(4, r.path).bind(5, r.rel).bind(6, r.size).bind(7, r.mtime);
     s.bind(8, r.status).bind(9, r.error).bind(10, r.cached ? 1 : 0).bind(11, r.seconds).bind(12, r.finished_utc);
     s.bind(13, r.digests.dump());
@@ -567,7 +638,7 @@ void Store::add_item(ItemRow r, std::optional<ImageRecord> image, std::optional<
     s.run();
     const int64_t id = db.last_insert_id();
     if (r.digests.is_object() && !r.digests.empty()) {
-      sql::Stmt d(db, "INSERT OR REPLACE INTO digests(item_id,algo,value) VALUES(?1,?2,?3)");
+      auto& d = writer_stmt(db, "INSERT OR REPLACE INTO digests(item_id,algo,value) VALUES(?1,?2,?3)");
       for (auto it = r.digests.begin(); it != r.digests.end(); ++it) {
         if (!it.value().is_string()) continue;
         d.bind(1, id).bind(2, it.key()).bind(3, it.value().get<std::string>());
@@ -617,6 +688,10 @@ void Store::add_item(ItemRow r, std::optional<ImageRecord> image, std::optional<
       else s3.bind_null(15);
       s3.run();
       ++video_version_;
+    }
+    if (hooks.after) {
+      r.id = id;
+      hooks.after(r);
     }
   });
 }
@@ -838,12 +913,8 @@ std::vector<std::string> Store::finished_paths(int64_t job_id) {
 }
 
 std::optional<PriorRecord> Store::prior_digest(const std::string& path, Algo a, int64_t exclude_job) {
-  std::lock_guard lk(reader_m_);
-  sql::Stmt s(*reader_db_,
-              "SELECT d.value, i.size, i.mtime, j.display_id, i.finished_utc FROM items i "
-              "JOIN digests d ON d.item_id=i.id JOIN jobs j ON j.id=i.job_id "
-              "WHERE i.path=?1 AND d.algo=?2 AND i.job_id<>?3 AND i.kind='file' AND i.status<>'error' "
-              "ORDER BY i.id DESC LIMIT 1");
+  auto l = lease();
+  auto& s = l->prior;
   s.bind(1, path).bind(2, std::string(algo_info(a).key)).bind(3, exclude_job);
   if (!s.step()) return std::nullopt;
   return PriorRecord{s.text(0), s.opt_i64(1), s.opt_i64(2), s.text(3), s.i64(4)};
@@ -869,8 +940,8 @@ std::vector<ItemRow> Store::find_by_digest(const std::string& value, int limit) 
 
 // ---------------- cache ----------------
 std::optional<std::string> Store::cache_get(const std::string& path, uint64_t size, int64_t mtime, Algo a) {
-  std::lock_guard lk(reader_m_);
-  sql::Stmt s(*reader_db_, "SELECT value FROM file_cache WHERE path=?1 AND algo=?2 AND size=?3 AND mtime=?4");
+  auto l = lease();
+  auto& s = l->cache;
   s.bind(1, path).bind(2, std::string(algo_info(a).key)).bind(3, size).bind(4, mtime);
   if (!s.step()) return std::nullopt;
   return s.text(0);
@@ -879,10 +950,11 @@ std::optional<std::string> Store::cache_get(const std::string& path, uint64_t si
 void Store::cache_put(const std::string& path, uint64_t size, int64_t mtime,
                       const std::vector<std::pair<Algo, std::string>>& d) {
   enqueue([=](sql::Db& db) {
-    sql::Stmt s(db,
-                "INSERT INTO file_cache(path,algo,size,mtime,value,hashed_utc) VALUES(?1,?2,?3,?4,?5,?6) "
-                "ON CONFLICT(path,algo) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, value=excluded.value, "
-                "hashed_utc=excluded.hashed_utc");
+    auto& s = writer_stmt(
+        db,
+        "INSERT INTO file_cache(path,algo,size,mtime,value,hashed_utc) VALUES(?1,?2,?3,?4,?5,?6) "
+        "ON CONFLICT(path,algo) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, value=excluded.value, "
+        "hashed_utc=excluded.hashed_utc");
     const int64_t t = now_ms();
     for (const auto& [a, v] : d) {
       if (algo_info(a).keyed) continue;  // keyed digests depend on a secret; never cached
@@ -972,10 +1044,8 @@ json Store::list_hash_sets() {
 std::vector<KnownHit> Store::known_lookup(Algo a, const std::vector<uint8_t>& value) {
   std::vector<KnownHit> out;
   if (!has_hash_sets() || value.empty()) return out;
-  std::lock_guard lk(reader_m_);
-  sql::Stmt s(*reader_db_,
-              "SELECT k.set_id, h.name, h.classification, k.name FROM known_hashes k JOIN hash_sets h ON h.id=k.set_id "
-              "WHERE k.value=?1 AND k.algo=?2 AND h.complete=1 ORDER BY h.classification='known_bad' DESC, h.id");
+  auto l = lease();
+  auto& s = l->known;
   s.bind_blob(1, value.data(), value.size()).bind(2, std::string(algo_info(a).key));
   while (s.step()) out.push_back({s.i64(0), s.text(1), s.text(2), a, s.text(3)});
   return out;

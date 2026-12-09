@@ -565,30 +565,35 @@ void JobManager::run(Active& j) {
     j.current = f;
   };
   // Records a finished item and updates counters.
-  const auto record = [&](ItemRow&& it, std::optional<ImageRecord> image = std::nullopt,
-                          std::optional<VideoRecord> video = std::nullopt) {
-    it.job_id = j.row.id;
-    it.finished_utc = now_ms();
+  const auto count = [&j](const std::string& status) {
     {
       std::lock_guard lk(j.m);
-      ++j.counts[it.status];
+      ++j.counts[status];
     }
-    if (it.status == "error") ++j.files_failed;
-    if (it.status == "mismatch") ++j.mismatches;
+    if (status == "error") ++j.files_failed;
+    if (status == "mismatch") ++j.mismatches;
+  };
+  // Records a finished item. With `history`, the status is settled on the
+  // store's writer thread against the latest earlier result for the path, and
+  // counted there; the job flushes the store before it reads the counts.
+  const auto record = [&](ItemRow&& it, std::optional<ImageRecord> image = std::nullopt,
+                          std::optional<VideoRecord> video = std::nullopt,
+                          std::function<void(ItemRow&, const Store::PriorLookup&)> history = {}) {
+    it.job_id = j.row.id;
+    it.finished_utc = now_ms();
+    Store::ItemHooks hooks;
+    if (history) {
+      hooks.before = std::move(history);
+      hooks.after = [count](const ItemRow& stored) { count(stored.status); };
+    } else {
+      count(it.status);
+    }
     ++j.files_done;
-    json brief = {{"jobId", j.row.id}, {"seq", it.seq}, {"path", it.path}, {"rel", it.rel}, {"status", it.status},
-                  {"size", it.size ? json(*it.size) : json()}, {"error", it.error}, {"cached", it.cached},
-                  {"digests", it.digests}};
-    if (image) {
-      image->job_id = j.row.id;
-      brief["image"] = true;
-    }
-    if (video) {
-      video->job_id = j.row.id;
-      brief["video"] = true;
-    }
-    store_.add_item(std::move(it), std::move(image), std::move(video));
-    notify_("job.item", brief);
+    if (image) image->job_id = j.row.id;
+    if (video) video->job_id = j.row.id;
+    // No per-item notification: the UI pages results with job.results, and a
+    // notification per file cost more than hashing a small file (Phase 6).
+    store_.add_item(std::move(it), std::move(image), std::move(video), std::move(hooks));
   };
 
   {
@@ -742,34 +747,43 @@ void JobManager::run(Active& j) {
                 }
               }
               it.digests = digests_json(digests);
+              std::function<void(ItemRow&, const Store::PriorLookup&)> compare;
               if (it.status.empty()) {
                 it.status = "ok";
-                if (history) {
-                  bool found = false, differ = false;
-                  json prev;
-                  for (const auto& [a, hex] : digests) {
-                    if (algo_info(a).keyed) continue;
-                    auto pr = store_.prior_digest(it.path, a, j.row.id);
-                    if (!pr) continue;
-                    if (!found) {
-                      prev = {{"job", pr->job_display_id}, {"finishedUtc", pr->finished_utc},
-                              {"algorithm", std::string(algo_info(a).key)}, {"value", pr->value}};
-                      found = true;
-                    }
-                    if (pr->value != hex) {
-                      differ = true;
-                      prev = {{"job", pr->job_display_id}, {"finishedUtc", pr->finished_utc},
-                              {"algorithm", std::string(algo_info(a).key)}, {"value", pr->value},
-                              {"sameSizeAndTime", pr->size == it.size && pr->mtime == it.mtime}};
-                      if (pr->size == it.size && pr->mtime == it.mtime) {
-                        it.status = "mismatch";  // content changed but size and timestamp did not
-                      } else if (it.status != "mismatch") {
-                        it.status = "changed";
+                DigestList unkeyed;
+                for (const auto& d : digests)
+                  if (!algo_info(d.first).keyed) unkeyed.push_back(d);
+                if (history && !unkeyed.empty()) {
+                  // Runs on the store's writer thread, just before the row is stored.
+                  compare = [unkeyed = std::move(unkeyed)](ItemRow& r, const Store::PriorLookup& prior) {
+                    bool found = false, differ = false;
+                    json prev;
+                    for (const auto& [a, hex] : unkeyed) {
+                      auto pr = prior(a);
+                      if (!pr) continue;
+                      if (!found) {
+                        prev = {{"job", pr->job_display_id}, {"finishedUtc", pr->finished_utc},
+                                {"algorithm", std::string(algo_info(a).key)}, {"value", pr->value}};
+                        found = true;
+                      }
+                      if (pr->value != hex) {
+                        differ = true;
+                        prev = {{"job", pr->job_display_id}, {"finishedUtc", pr->finished_utc},
+                                {"algorithm", std::string(algo_info(a).key)}, {"value", pr->value},
+                                {"sameSizeAndTime", pr->size == r.size && pr->mtime == r.mtime}};
+                        if (pr->size == r.size && pr->mtime == r.mtime) {
+                          r.status = "mismatch";  // content changed but size and timestamp did not
+                        } else if (r.status != "mismatch") {
+                          r.status = "changed";
+                        }
                       }
                     }
-                  }
-                  if (found && !differ) it.status = "match";
-                  if (found) detail["previous"] = prev;
+                    if (found && !differ) r.status = "match";
+                    if (found) {
+                      if (!r.detail.is_object()) r.detail = json::object();
+                      r.detail["previous"] = std::move(prev);
+                    }
+                  };
                 }
                 if (store_.has_hash_sets()) {
                   json known = known_matches(store_, digests);
@@ -785,7 +799,7 @@ void JobManager::run(Active& j) {
               const int64_t sz = static_cast<int64_t>(e.size);
               if (static_cast<int64_t>(streamed) < sz) j.bytes_done += sz - static_cast<int64_t>(streamed);
               streamed = e.size;
-              record(std::move(it), std::move(image_rec), std::move(video_rec));
+              record(std::move(it), std::move(image_rec), std::move(video_rec), std::move(compare));
               return;
             } catch (const Error& e) {
               if (e.code() == ErrorCode::Cancelled) throw;
@@ -1492,6 +1506,7 @@ void JobManager::run(Active& j) {
     log::error("job.internal_error", {{"job", j.row.display_id}, {"error", e.what()}});
   }
 
+  store_.flush();  // item statuses compared with history are counted on the writer thread
   {
     std::lock_guard lk(j.m);
     j.phase = "finished";

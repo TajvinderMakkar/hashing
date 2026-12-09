@@ -1,6 +1,6 @@
 # HashVault — Architecture & Plan (Phase 0)
 
-Status: **Phases 0–5 complete** (engine, Electron app, image hashing, video hashing, optional CUDA backend). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
+Status: **Phases 0–6 complete** (engine, Electron app, image hashing, video hashing, optional CUDA backend, performance; numbers in [BENCHMARKS.md](BENCHMARKS.md)). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
 
 This document covers what is in the project folder, the full UI inventory, every place dummy data must be replaced, the toolchain, the architecture, the CPU/CUDA compute-backend design, and the phased plan. Decisions I made with sensible defaults are marked **[Decision]**. Questions that need an answer are in §14.
 
@@ -296,7 +296,7 @@ C++20, MSVC 14.44, `/W4 /permissive- /utf-8 /EHsc`, warnings as errors in CI. Dy
 - **Transport:** JSON-RPC 2.0, UTF-8, **one message per line** on stdin/stdout. JSON escapes all newlines, so framing is unambiguous.
 - **Stdout protection:** at startup the engine duplicates the real stdout handle for RPC, then points fd 1 at `NUL`, so any library that `printf`s cannot corrupt the stream. FFmpeg logs go through `av_log_set_callback` into spdlog.
 - **Requests** (main → engine): `engine.info`, `engine.health`, `engine.shutdown`, `compute.status`, `compute.select`, `compute.selftest`, `fs.probe`, `hash.text`, `job.start`, `job.pause`, `job.resume`, `job.cancel`, `job.list`, `job.get`, `job.results` (cursor-paginated), `job.item`, `results.acknowledge`, `verify.*` (as job kinds), `similarity.query`, `similarity.groups`, `video.locate`, `video.compareTimeline`, `export.write`, `db.stats`, `settings.get/set`, `cache.clear`.
-- **Notifications** (engine → main): `job.progress` (throttled to 10 Hz: files done/total, bytes done/total, bytes/s, ETA, current file, device), `job.itemDone`, `job.state`, `compute.changed`, `engine.log` (warnings only).
+- **Notifications** (engine → main): `job.progress` (throttled to 10 Hz: files done/total, bytes done/total, bytes/s, ETA, current file, device), `job.state`, `compute.changed`, `engine.log` (warnings only).
 - **Versioning:** `engine.info` returns `protocolVersion`. Main refuses a mismatched engine with a clear message.
 - **Crash handling:** EngineHost restarts the engine with backoff (1 s, 2 s, 5 s; at most 3 in 60 s). Jobs in flight are marked `interrupted` in SQLite, with checkpoints of completed items. The UI offers **Resume**, which skips finished files. If the crash happened while the GPU was active, the restarted engine runs that job **CPU-only** and logs why.
 
@@ -491,6 +491,25 @@ Each phase ends with: build, run tests, run the app, short summary to you, git c
 Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are store + UI work); PDF/DFXML reports in Phase 2; ZIP/ISO entries in Phase 1 (crypto over archive streams); PDQ in Phase 3.
 
 ## 15. Implementation notes (differences from the plan)
+
+### Phase 6: performance (2026-12-09)
+
+Method, numbers and caveats are in [BENCHMARKS.md](BENCHMARKS.md).
+
+- **New benchmarks:**
+  - `bench_hash.cpp`: every algorithm, multi-algorithm sets, chunk sizes, readers per drive, folder walking, and a whole job in process.
+  - `BM_TileHashesOneImage`.
+  - `tools/bench_job.py`: times a job over RPC, and can alternate several engine builds on the same files.
+- **Small files:** `read_all` sizes its two buffers to the file and no longer zero-fills them. Small-file reads went from 1,970 to about 27,000 files/s.
+- **No per-file notification.** The engine sent a `job.item` notification for every file, and the app never used it (results are paged with `job.results`). It is removed. The `job.item` *request* (one item's detail) is unchanged. The protocol list in §7 never included this notification; it listed a `job.itemDone` that did not exist.
+- **Database reads during jobs:**
+  - Cache and hash-library lookups use a pool of read connections with statements kept prepared. They no longer share one connection under a lock.
+  - The history comparison now runs on the writer thread, immediately before the item is inserted. On a reader thread it averaged about 700 µs per file while the job was writing the same table, against 6 µs alone.
+  - Status counts for items compared with history are taken on the writer thread, and the job flushes the store before it writes its summary.
+  - The writer keeps its per-item statements prepared.
+  - Together these make a default job over small files about 2× faster, and up to 3.5× without cache or history.
+- **Kept as they were, because the measurements support them:** 4 MiB read chunks, 6 readers per SSD on this machine, crypto on the CPU only, and image tile hashes on the CPU.
+- **Not measured here:** GPU timings. This laptop has no NVIDIA GPU. The self-test measures and calibrates them on each NVIDIA machine.
 
 ### Phase 5: CUDA backend (2026-12-09)
 

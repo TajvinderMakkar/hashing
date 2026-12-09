@@ -229,7 +229,7 @@ if(HASHVAULT_BUILD_TESTS)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_imports.cmake)
 
   find_package(benchmark CONFIG REQUIRED)
-  add_executable(hashvault_bench tests/bench/bench_image.cpp tests/bench/bench_video.cpp tests/unit/image_test_util.cpp)
+  add_executable(hashvault_bench tests/bench/bench_hash.cpp tests/bench/bench_image.cpp tests/bench/bench_video.cpp tests/unit/image_test_util.cpp)
   target_include_directories(hashvault_bench PRIVATE tests/unit)
   target_link_libraries(hashvault_bench PRIVATE hashvault_core benchmark::benchmark benchmark::benchmark_main JPEG::JPEG)
   target_compile_definitions(hashvault_bench PRIVATE HV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
