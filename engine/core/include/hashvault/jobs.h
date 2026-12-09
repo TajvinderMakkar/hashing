@@ -7,13 +7,18 @@
 // Job kinds and their params (JSON):
 //   file_hash       { inputs:[path], algorithms:[key], piecewiseBlockSize?, useCache?, archiveEntries?,
 //                     compareWithHistory?, walk:{recursive, include[], exclude[], includeHidden, includeSystem},
-//                     image?:{pixel, metadata, perceptual, thumbnail} }   (image hashes for image files)
+//                     image?:{pixel, metadata, perceptual, thumbnail},    (image hashes for image files)
+//                     video?:{streams, frames, mode, intervalSec, sceneThreshold, fingerprint, thumbnail,
+//                             hwDecode} }                                 (video analysis for video files)
 //   image_scan      { inputs:[path], algorithms?:[key] (default sha256), walk?, thumbnails? (default true),
 //                     detectByContent? (default false: pick images by extension) }
+//   video_scan      { inputs:[path], algorithms?:[key] (default sha256), walk?, detectByContent?,
+//                     video?:{...as above; defaults: everything, mode scene, thumbnails} }
 //   verify_expected { path, expected, algorithm? }   (algorithm auto-detected from digest length)
 //   verify_manifest { manifest, baseDir?, algorithm?, detectNew? }
-//   compare         { a, b, algorithms?, imageCompare? } (two files or two folders; two images are also
-//                                                       compared by pixels, metadata and perceptual hashes)
+//   compare         { a, b, algorithms?, imageCompare?, videoCompare? } (two files or two folders; two
+//                     images are also compared by pixels, metadata and perceptual hashes, two videos by
+//                     stream hashes, every decoded frame and a per-second timeline)
 //   library_import  { path, name, classification: known_good|known_bad|unknown, format?: auto|nsrl|list }
 // The HMAC key is passed separately and is never stored, logged or echoed back.
 #include <nlohmann/json.hpp>

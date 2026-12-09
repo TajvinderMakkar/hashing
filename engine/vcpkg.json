@@ -20,7 +20,8 @@
     "libwebp",
     { "name": "tiff", "default-features": false, "features": [ "jpeg", "zip", "lzma" ] },
     "giflib",
-    { "name": "libheif", "default-features": false, "features": [ "libde265", "dav1d" ] }
+    { "name": "libheif", "default-features": false, "features": [ "libde265", "dav1d" ] },
+    { "name": "ffmpeg", "default-features": false, "features": [ "avcodec", "avformat", "swscale", "dav1d", "nvcodec", "zlib" ] }
   ],
   "features": {
     "tests": {

@@ -1,7 +1,8 @@
 import { useMemo, useState, type DragEvent } from 'react';
 import { call, errorMessage, native, pathForFile } from '../api/client';
-import type { Algorithm, Job, Probe } from '../api/types';
+import type { Algorithm, Job, Probe, SampleMode } from '../api/types';
 import { PageHeader } from '../components/Shell';
+import { modeLabel, modeNote } from '../components/video';
 import {
   BO, BOS, Button, CopyButton, FV, HashText, INPUT, Icon, Modal, SUBTLE, SURF, T1, T2, TBODY, TH, THEAD,
 } from '../components/ui';
@@ -163,6 +164,11 @@ export function NewJob() {
   const [imgPixel, setImgPixel] = useState(false);
   const [imgMeta, setImgMeta] = useState(false);
   const [imgPerceptual, setImgPerceptual] = useState(false);
+  const [vidStreams, setVidStreams] = useState(false);
+  const [vidFrames, setVidFrames] = useState(false);
+  const [vidFingerprint, setVidFingerprint] = useState(false);
+  const [vidMode, setVidMode] = useState<SampleMode>('keyframes');
+  const [vidInterval, setVidInterval] = useState(1);
   const [output, setOutput] = useState<OutputFormat>('none');
   const [help, setHelp] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -217,7 +223,9 @@ export function NewJob() {
   if (queue.length === 0) problems.push(t('new.needFiles', 'Add at least one file or folder.'));
   const imageAny = imgPixel || imgMeta || imgPerceptual;
   const hasImages = queue.some((p) => p.category === 'image' || p.isDir);
-  if (selected.length === 0 && block === 0 && !imageAny) problems.push(t('new.needAlgo', 'Select at least one algorithm.'));
+  const videoAny = vidStreams || vidFrames || vidFingerprint;
+  const onlyVideos = queue.length > 0 && queue.every((p) => p.category === 'video');
+  if (selected.length === 0 && block === 0 && !imageAny && !videoAny) problems.push(t('new.needAlgo', 'Select at least one algorithm.'));
   if (keyedSelected && !hmacKey) problems.push(t('new.needKey', 'Enter the HMAC secret key, or clear the HMAC options.'));
   if (keyedSelected && hmacHex && !/^[0-9a-fA-F\s]+$/.test(hmacKey)) problems.push(t('new.keyHex', 'The HMAC key is marked as hexadecimal but contains other characters.'));
 
@@ -241,6 +249,12 @@ export function NewJob() {
           compareWithHistory: history,
           walk: { recursive, include: splitPatterns(include), exclude: splitPatterns(exclude), includeHidden: hidden, includeSystem: system },
           ...(imageAny ? { image: { pixel: imgPixel, metadata: imgMeta, perceptual: imgPerceptual } } : {}),
+          ...(videoAny ? {
+            video: {
+              streams: vidStreams, frames: vidFrames, fingerprint: vidFingerprint, thumbnail: vidFrames || vidFingerprint,
+              mode: vidMode, ...(vidMode === 'interval' ? { intervalSec: vidInterval } : {}),
+            },
+          } : {}),
         },
       });
       setHmacKey('');
@@ -508,6 +522,49 @@ export function NewJob() {
                     ))}
                   </div>
                   <p className={`font-body text-label-sm ${T2}`}>{t('new.imgNote', 'Applies to JPEG, PNG, GIF, BMP, TIFF, WebP, HEIC and AVIF files; other files get only the file hashes. Perceptual hashes are not cryptographic: they show likeness, not identity.')}</p>
+                </div>
+              </details>
+
+              <details open={videoAny || onlyVideos} className={`border ${BO} rounded`}>
+                <summary className={`min-h-[44px] px-md py-sm ${SUBTLE} font-title text-title-lg ${T1} cursor-pointer flex items-center justify-between`}>
+                  <span>{t('new.catG', 'G. Video Content Hashing (Streams, Frames, Fingerprint)')}</span>
+                  <span className={`font-label text-label-sm ${T2}`}>{t('new.selected', '{n} selected', { n: [vidStreams, vidFrames, vidFingerprint].filter(Boolean).length })}</span>
+                </summary>
+                <div className="p-md flex flex-col gap-sm">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-sm">
+                    {([
+                      ['streams', vidStreams, setVidStreams, t('new.vidStreams', 'Stream hashes'), t('new.vidStreamsText', 'SHA-256 of each audio and video stream’s packet data. Unchanged when a video is copied into another container without re-encoding.')],
+                      ['frames', vidFrames, setVidFrames, t('new.vidFrames', 'Frame hashes'), t('new.vidFramesText', 'SHA-256 of decoded pictures, for the frames chosen below. Equal when two files show exactly the same picture.')],
+                      ['fingerprint', vidFingerprint, setVidFingerprint, t('new.vidFingerprint', 'Video fingerprint'), t('new.vidFingerprintText', 'One perceptual hash per second, used to find re-encoded, resized or trimmed copies. Decodes every frame.')],
+                    ] as const).map(([k, on, set, title, text]) => (
+                      <label key={k} className={`flex items-start gap-sm p-sm rounded border ${BO} cursor-pointer`}>
+                        <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} className="mt-1 text-primary focus:ring-accent" />
+                        <div>
+                          <div className={`font-label text-label-md ${T1}`}>{title}</div>
+                          <div className={`font-body text-label-sm ${T2}`}>{text}</div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  {vidFrames && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-sm">
+                      <div className="flex flex-col gap-xs">
+                        <label htmlFor="vid-mode" className={`font-label text-label-md ${T1}`}>{t('vid.modeLabel', 'Frames to hash')}</label>
+                        <select id="vid-mode" value={vidMode} onChange={(e) => setVidMode(e.target.value as SampleMode)} className={`${INPUT} font-label text-label-md`}>
+                          {(['keyframes', 'scene', 'interval', 'all'] as SampleMode[]).map((m) => <option key={m} value={m}>{modeLabel(m, t)}</option>)}
+                        </select>
+                        <span className={`font-body text-label-sm ${T2}`}>{modeNote(vidMode, t)}</span>
+                      </div>
+                      {vidMode === 'interval' && (
+                        <div className="flex flex-col gap-xs">
+                          <label htmlFor="vid-interval" className={`font-label text-label-md ${T1}`}>{t('vid.intervalLabel', 'Interval (seconds)')}</label>
+                          <input id="vid-interval" type="number" min={0.04} max={3600} step={0.5} value={vidInterval} className={`${INPUT} font-mono`}
+                            onChange={(e) => setVidInterval(Math.min(3600, Math.max(0.04, Number(e.target.value) || 1)))} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <p className={`font-body text-label-sm ${T2}`}>{t('new.vidNote', 'Applies to MP4, MOV, MKV, WebM, AVI, MPEG-TS and other video files; other files get only the file hashes. Decoding takes longer than hashing the file.')}</p>
                 </div>
               </details>
 

@@ -220,6 +220,81 @@ test('compare two images: pixels, metadata and perceptual distances', async () =
   await shot('20-image-compare');
 });
 
+test('video scan: groups, frames, locate and timeline compare', async () => {
+  const fixtures = join(root, '..', 'engine', 'tests', 'data', 'video');
+  const videos = join(work, 'videos');
+  mkdirSync(join(videos, 'copies'), { recursive: true });
+  // A source clip, its remux, a resized re-encode, a trimmed copy and an unrelated video.
+  copyFileSync(join(fixtures, 'src_h264.mp4'), join(videos, 'source.mp4'));
+  copyFileSync(join(fixtures, 'src_h264.mkv'), join(videos, 'copies', 'remux.mkv'));
+  copyFileSync(join(fixtures, 'resized.mp4'), join(videos, 'copies', 'small.mp4'));
+  copyFileSync(join(fixtures, 'trimmed.mp4'), join(videos, 'copies', 'trimmed.mp4'));
+  copyFileSync(join(fixtures, 'unrelated.mp4'), join(videos, 'other.mp4'));
+
+  const r = await engine<any>('job.start', { kind: 'video_scan', params: { inputs: [videos] } });
+  expect(r.ok, r.error?.message).toBe(true);
+  const job = await waitForJob(r.value.id);
+  expect(job.state).toBe('completed');
+  expect(job.summary.videos).toMatchObject({ analysed: 5, groups: 1, groupedFiles: 4, mode: 'scene' });
+
+  await page.evaluate((id) => (location.hash = `#/job/${id}`), job.id);
+  await expect(page.getByText(/5 videos analysed: 1 groups of videos with the same content/)).toBeVisible();
+  // The detail of one video: streams, decoder and the paged frame table.
+  await page.locator('tbody button[aria-expanded]', { hasText: 'source.mp4' }).click();
+  await expect(page.getByText('Video analysis', { exact: true })).toBeVisible();
+  await expect(page.getByText('Sampled frames (5)')).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Sampled frames' }).locator('tbody tr')).toHaveCount(5);
+  await page.getByText('Sampled frames (5)').scrollIntoViewIfNeeded();
+  await shot('21-video-detail');
+
+  await page.getByRole('button', { name: 'View groups' }).click();
+  await expect(page.getByRole('heading', { name: 'Video Analysis' })).toBeVisible();
+  await expect(page.getByText('4 videos', { exact: true })).toBeVisible();
+  await expect(page.getByText('other.mp4')).toHaveCount(0);
+  const thumb = page.locator('img[src^="hv://thumb/"]').first();
+  await expect(thumb).toBeVisible();
+  await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  await page.getByText('Group 1').scrollIntoViewIfNeeded();
+  await shot('22-video-groups');
+
+  // Second-by-second compare of the trimmed copy against the first member.
+  await page.getByRole('button', { name: 'Compare trimmed.mp4 with the first video' }).click();
+  await expect(page.getByText('Shares part of its content')).toBeVisible();
+  await expect(page.getByRole('img', { name: /^Timeline:/ })).toBeVisible();
+  await page.getByRole('img', { name: /^Timeline:/ }).scrollIntoViewIfNeeded();
+  await shot('23-video-timeline');
+
+  // Locate a still frame: only the OS file picker is replaced.
+  const still = join(fixtures, 'still_125.png');
+  await app.evaluate(({ dialog }, f) => {
+    (dialog as any).__open = (dialog as any).__open ?? dialog.showOpenDialog;
+    (dialog as any).showOpenDialog = async () => ({ canceled: false, filePaths: [f] });
+  }, still);
+  try {
+    await page.getByRole('button', { name: 'Choose Picture or Clip…' }).click();
+    await expect(page.getByText(/Picture found in \d of 5 videos/)).toBeVisible();
+    await expect(page.getByText(/At 0:0[45]\.\d{3}/).first()).toBeVisible();
+    await page.getByText(/Picture found in/).scrollIntoViewIfNeeded();
+    await shot('24-video-locate');
+  } finally {
+    await app.evaluate(({ dialog }) => { (dialog as any).showOpenDialog = (dialog as any).__open; });
+  }
+
+  // A two-file compare of the remux: different bytes, every frame identical.
+  const c = await engine<any>('job.start', { kind: 'compare', params: { a: join(videos, 'source.mp4'), b: join(videos, 'copies', 'remux.mkv'), algorithms: ['sha256'], byteDiff: false } });
+  expect(c.ok, c.error?.message).toBe(true);
+  const cj = await waitForJob(c.value.id);
+  const items: any = await engine('job.results', { jobId: cj.id });
+  expect(items.value.items[0].status).toBe('mismatch');
+  expect(items.value.items[0].detail.video.frames.allIdentical).toBe(true);
+  await page.evaluate((id) => (location.hash = `#/job/${id}`), cj.id);
+  await page.locator('tbody button[aria-expanded]').first().click();
+  await expect(page.getByText('Every frame identical (250)')).toBeVisible();
+  await expect(page.getByText('Same content', { exact: true })).toBeVisible();
+  await page.getByText('Video comparison').scrollIntoViewIfNeeded();
+  await shot('25-video-compare');
+});
+
 test('cases, batch jobs, reports, audit log and settings', async () => {
   await page.evaluate(() => (location.hash = '#/cases'));
   await page.getByRole('button', { name: 'New case' }).first().click();

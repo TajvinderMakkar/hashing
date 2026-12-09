@@ -35,6 +35,22 @@ find_package(WebP CONFIG REQUIRED)
 find_package(TIFF REQUIRED)
 find_package(GIF REQUIRED)
 find_package(libheif CONFIG REQUIRED)
+# FFmpeg: LGPL build (no gpl/nonfree features in vcpkg.json), shared DLLs. vcpkg's FindFFMPEG
+# wrapper gives include dirs and import libraries, not imported targets.
+find_package(FFMPEG REQUIRED)
+if(NOT FFMPEG_LIBRARIES MATCHES "swscale")
+  message(FATAL_ERROR "FFmpeg was built without libswscale (vcpkg.json feature 'swscale')")
+endif()
+file(GLOB HV_FFMPEG_DLLS
+  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/avcodec-*.dll"
+  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/avformat-*.dll"
+  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/avutil-*.dll"
+  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/swscale-*.dll"
+  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/libz.dll")  # zlib, imported by avcodec/avformat
+list(LENGTH HV_FFMPEG_DLLS _hv_ffmpeg_dll_count)
+if(NOT _hv_ffmpeg_dll_count EQUAL 5)
+  message(FATAL_ERROR "Expected 5 FFmpeg runtime DLLs, found: ${HV_FFMPEG_DLLS}")
+endif()
 
 # ---------------- common compile settings ----------------
 add_library(hv_compile_options INTERFACE)
@@ -84,14 +100,19 @@ add_library(hashvault_core STATIC
   core/src/store.cpp
   core/src/system_info.cpp
   core/src/text.cpp
+  core/src/video.cpp
+  core/src/video_analysis.cpp
+  core/src/video_compare.cpp
   core/src/walker.cpp
 )
+target_include_directories(hashvault_core SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
 target_include_directories(hashvault_core PUBLIC core/include ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(hashvault_core
   PUBLIC  hv_compile_options nlohmann_json::nlohmann_json
   PRIVATE OpenSSL::Crypto BLAKE3::blake3 xxHash::xxhash zlib-ng::zlib Crc32c::crc32c TBB::tbb
           unofficial::sqlite3::sqlite3 spdlog::spdlog LibArchive::LibArchive
           JPEG::JPEG PNG::PNG WebP::webp WebP::webpdemux TIFF::TIFF GIF::GIF heif hv_pdq
+          ${FFMPEG_LIBRARIES}
           secur32 shell32 ole32)
 target_compile_definitions(hashvault_core PRIVATE HV_CRC32C_VERSION="${Crc32c_VERSION}")
 # AVX2 kernels: compiled for AVX2, called only after a CPUID check (scalar fallback otherwise).
@@ -110,7 +131,8 @@ install(FILES $<TARGET_RUNTIME_DLLS:hashvault_engine> DESTINATION .)
 # it and its dav1d dependency are not import-linked, so copy and install them explicitly.
 set(HV_HEIF_PLUGIN_FILES
   "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/plugins/libheif/heif-dav1d.dll"
-  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/dav1d.dll")
+  "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/dav1d.dll"
+  ${HV_FFMPEG_DLLS})
 function(hv_copy_heif_plugins target)
   foreach(f IN LISTS HV_HEIF_PLUGIN_FILES)
     add_custom_command(TARGET ${target} POST_BUILD
@@ -131,6 +153,8 @@ if(HASHVAULT_BUILD_TESTS)
     tests/unit/test_image.cpp
     tests/unit/test_image_jobs.cpp
     tests/unit/test_similarity.cpp
+    tests/unit/test_video.cpp
+    tests/unit/test_video_jobs.cpp
     tests/unit/image_test_util.cpp
     tests/unit/test_manifest.cpp
     tests/unit/test_walker.cpp
@@ -148,7 +172,7 @@ if(HASHVAULT_BUILD_TESTS)
   hv_copy_heif_plugins(hashvault_tests)
 
   find_package(benchmark CONFIG REQUIRED)
-  add_executable(hashvault_bench tests/bench/bench_image.cpp tests/unit/image_test_util.cpp)
+  add_executable(hashvault_bench tests/bench/bench_image.cpp tests/bench/bench_video.cpp tests/unit/image_test_util.cpp)
   target_include_directories(hashvault_bench PRIVATE tests/unit)
   target_link_libraries(hashvault_bench PRIVATE hashvault_core benchmark::benchmark benchmark::benchmark_main JPEG::JPEG)
   target_compile_definitions(hashvault_bench PRIVATE HV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

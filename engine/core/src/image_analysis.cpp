@@ -55,8 +55,6 @@ std::filesystem::path thumbnail_path(const std::filesystem::path& dir, const Has
   return dir / utf8_to_wide(hex.substr(0, 2)) / utf8_to_wide(hex + ".webp");
 }
 
-namespace {
-
 // Writes the thumbnail once per distinct picture (named by pixel hash), atomically.
 bool ensure_thumbnail(const DecodedImage& img, const Hash256& pixel, const std::filesystem::path& dir) {
   const auto target = thumbnail_path(dir, pixel);
@@ -88,8 +86,6 @@ bool ensure_thumbnail(const DecodedImage& img, const Hash256& pixel, const std::
     return false;
   }
 }
-
-}  // namespace
 
 json perceptual_json(const PerceptualHashes& p) {
   return {{"ahash", hex64(p.ahash)}, {"dhash", hex64(p.dhash)}, {"phash", hex64(p.phash)},

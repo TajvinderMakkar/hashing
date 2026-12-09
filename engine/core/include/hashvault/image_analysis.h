@@ -42,6 +42,8 @@ ImageAnalysis analyze_decoded(const DecodedImage& img, const ImageOptions& opt, 
 
 // <thumbs>/<first two hex digits>/<pixel sha256 hex>.webp
 std::filesystem::path thumbnail_path(const std::filesystem::path& thumbs_dir, const Hash256& pixel);
+// Writes the WebP thumbnail of `img` under the name `key` once, atomically. False on failure.
+bool ensure_thumbnail(const DecodedImage& img, const Hash256& key, const std::filesystem::path& thumbs_dir);
 
 // Side-by-side comparison of two analysed images (pixel/metadata equality, Hamming distances).
 nlohmann::json image_compare_json(const ImageAnalysis& a, const ImageAnalysis& b);

@@ -9,6 +9,7 @@
 #include "hashvault/error.h"
 #include "hashvault/file_hash.h"
 #include "hashvault/image_analysis.h"
+#include "hashvault/video_analysis.h"
 #include "hashvault/json_views.h"
 #include "hashvault/similarity.h"
 #include "hashvault/library.h"
@@ -202,7 +203,9 @@ void JobManager::validate(const std::string& kind, const json& p, bool has_key) 
     const auto algos = parse_algos(p.value("algorithms", json::array()));
     const uint64_t block = p.value("piecewiseBlockSize", uint64_t{0});
     const auto image = parse_image_options(p);
-    if (algos.empty() && block == 0 && !image) throw Error(ErrorCode::InvalidArgument, "Select at least one algorithm.");
+    const auto video = parse_video_options(p);
+    if (algos.empty() && block == 0 && !image && !video)
+      throw Error(ErrorCode::InvalidArgument, "Select at least one algorithm.");
     check_keyed(algos);
     if (!algos.empty() || block != 0) {
       HashRequest r{algos, has_key ? std::vector<uint8_t>{1} : std::vector<uint8_t>{}, block};
@@ -215,6 +218,13 @@ void JobManager::validate(const std::string& kind, const json& p, bool has_key) 
     parse_walk(p);
     for (const char* k : {"thumbnails", "detectByContent"})
       if (p.contains(k) && !p[k].is_boolean()) throw Error(ErrorCode::InvalidArgument, std::string("\"") + k + "\" must be true or false.");
+  } else if (kind == "video_scan") {
+    parse_inputs(p);
+    check_keyed(parse_algos(p.value("algorithms", json::array({"sha256"}))));
+    parse_walk(p);
+    video_scan_options(p);
+    if (p.contains("detectByContent") && !p["detectByContent"].is_boolean())
+      throw Error(ErrorCode::InvalidArgument, "\"detectByContent\" must be true or false.");
   } else if (kind == "verify_expected") {
     req_string(p, "path");
     const std::string hex = normalize_hex(req_string(p, "expected"));
@@ -242,8 +252,8 @@ void JobManager::validate(const std::string& kind, const json& p, bool has_key) 
     if (algos.empty()) throw Error(ErrorCode::InvalidArgument, "Select at least one algorithm.");
     check_keyed(algos);
     parse_walk(p);
-    if (p.contains("imageCompare") && !p["imageCompare"].is_boolean())
-      throw Error(ErrorCode::InvalidArgument, "\"imageCompare\" must be true or false.");
+    for (const char* k : {"imageCompare", "videoCompare"})
+      if (p.contains(k) && !p[k].is_boolean()) throw Error(ErrorCode::InvalidArgument, std::string("\"") + k + "\" must be true or false.");
   } else if (kind == "library_import") {
     req_string(p, "path");
     const std::string name = req_string(p, "name");
@@ -555,7 +565,8 @@ void JobManager::run(Active& j) {
     j.current = f;
   };
   // Records a finished item and updates counters.
-  const auto record = [&](ItemRow&& it, std::optional<ImageRecord> image = std::nullopt) {
+  const auto record = [&](ItemRow&& it, std::optional<ImageRecord> image = std::nullopt,
+                          std::optional<VideoRecord> video = std::nullopt) {
     it.job_id = j.row.id;
     it.finished_utc = now_ms();
     {
@@ -572,7 +583,11 @@ void JobManager::run(Active& j) {
       image->job_id = j.row.id;
       brief["image"] = true;
     }
-    store_.add_item(std::move(it), std::move(image));
+    if (video) {
+      video->job_id = j.row.id;
+      brief["video"] = true;
+    }
+    store_.add_item(std::move(it), std::move(image), std::move(video));
     notify_("job.item", brief);
   };
 
@@ -603,8 +618,9 @@ void JobManager::run(Active& j) {
       const bool archive_entries = p.value("archiveEntries", false);
       const bool history = p.value("compareWithHistory", true);
       const auto image_opts = parse_image_options(p);
+      const auto video_opts = parse_video_options(p);
       const bool crypto = !req.algos.empty() || req.piecewise_block_size != 0;
-      std::atomic<int64_t> images_done{0}, image_errors{0};
+      std::atomic<int64_t> images_done{0}, image_errors{0}, videos_done{0}, video_errors{0};
 
       std::vector<WalkEntry> files;
       std::vector<WalkProblem> problems;
@@ -711,6 +727,20 @@ void JobManager::run(Active& j) {
                   ++image_errors;
                 }
               }
+              std::optional<VideoRecord> video_rec;
+              if (video_opts && it.status.empty() && video_candidate(id.path, false)) {
+                try {
+                  const auto va = analyze_video_file(id.path, *video_opts, &j.ctl, thumbs_dir_);
+                  detail["video"] = video_detail_json(va);
+                  video_rec = to_video_record(va);
+                  ++videos_done;
+                } catch (const Error& e) {
+                  if (e.code() == ErrorCode::Cancelled) throw;
+                  // The cryptographic result stands; only the video analysis failed.
+                  detail["video"] = {{"error", e.what()}, {"errorCode", std::string(error_code_name(e.code()))}};
+                  ++video_errors;
+                }
+              }
               it.digests = digests_json(digests);
               if (it.status.empty()) {
                 it.status = "ok";
@@ -755,7 +785,7 @@ void JobManager::run(Active& j) {
               const int64_t sz = static_cast<int64_t>(e.size);
               if (static_cast<int64_t>(streamed) < sz) j.bytes_done += sz - static_cast<int64_t>(streamed);
               streamed = e.size;
-              record(std::move(it), std::move(image_rec));
+              record(std::move(it), std::move(image_rec), std::move(video_rec));
               return;
             } catch (const Error& e) {
               if (e.code() == ErrorCode::Cancelled) throw;
@@ -773,6 +803,7 @@ void JobManager::run(Active& j) {
           },
           image_opts.has_value());
       if (image_opts) extra["images"] = {{"analysed", images_done.load()}, {"errors", image_errors.load()}};
+      if (video_opts) extra["videos"] = {{"analysed", videos_done.load()}, {"errors", video_errors.load()}};
 
     } else if (j.row.kind == "image_scan") {
       const auto inputs = parse_inputs(p);
@@ -901,6 +932,137 @@ void JobManager::run(Active& j) {
                          {"similarFiles", near_files},
                          {"similarAlgorithm", "phash"},
                          {"similarThreshold", near_thr}};
+
+    } else if (j.row.kind == "video_scan") {
+      const auto inputs = parse_inputs(p);
+      const WalkOptions wopt = parse_walk(p);
+      const bool by_content = p.value("detectByContent", false);
+      const VideoOptions vo = video_scan_options(p);
+      const HashRequest req{parse_algos(p.value("algorithms", json::array({"sha256"}))), j.hmac_key, 0};
+      // Each file is read once for the file hash (if any) and once by the demuxer.
+      const int64_t passes = req.algos.empty() ? 1 : 2;
+      std::unordered_set<std::wstring> chosen;
+      for (const auto& in : inputs)
+        if (!is_folder(in)) chosen.insert(upper_key(path_to_utf8(std::filesystem::absolute(in).lexically_normal())));
+      std::vector<WalkEntry> files;
+      std::vector<WalkProblem> problems;
+      int64_t skipped_ext = 0;
+      walk(inputs, wopt, &j.ctl,
+           [&](WalkEntry&& e) {
+             const auto key = upper_key(path_to_utf8(e.path));
+             if (!j.skip.empty() && j.skip.count(key)) return;
+             if (!by_content && !is_video_extension(e.path) && !chosen.count(key)) {
+               ++skipped_ext;
+               return;
+             }
+             ++j.files_total;
+             j.bytes_total += static_cast<int64_t>(e.size) * passes;
+             files.push_back(std::move(e));
+           },
+           [&](WalkProblem&& pr) { problems.push_back(std::move(pr)); });
+      j.files_total += static_cast<int64_t>(problems.size());
+      for (size_t k = 0; k < problems.size(); ++k) {
+        ItemRow it;
+        it.seq = static_cast<int64_t>(files.size() + k);
+        it.kind = "video";
+        it.path = path_to_utf8(problems[k].path);
+        it.status = "error";
+        it.error = problems[k].message;
+        record(std::move(it));
+      }
+      std::atomic<int64_t> non_videos{0}, sampled{0}, decode_errors{0};
+      set_phase("analyzing");
+      run_parallel(
+          j.ctl, files.size(), [&](size_t i) { return files[i].root; },
+          [&](size_t i) {
+            const WalkEntry& e = files[i];
+            const int64_t budget = static_cast<int64_t>(e.size) * passes;
+            ItemRow it;
+            it.seq = static_cast<int64_t>(i);
+            it.kind = "video";
+            it.path = path_to_utf8(e.path);
+            it.rel = e.relative;
+            it.size = static_cast<int64_t>(e.size);
+            it.mtime = e.mtime;
+            set_current(it.path);
+            int64_t streamed = 0;
+            auto prog = [&](uint64_t n) {
+              // The demuxer may re-read (seeks); progress never exceeds this file's share.
+              const int64_t add = std::min<int64_t>(static_cast<int64_t>(n), budget - streamed);
+              if (add > 0) {
+                streamed += add;
+                j.bytes_done += add;
+              }
+            };
+            std::optional<VideoRecord> rec;
+            try {
+              const bool picked = chosen.count(upper_key(it.path)) > 0;
+              if (!picked && !video_candidate(e.path, by_content)) {
+                ++non_videos;  // not a video: not part of this scan
+                ++j.files_done;
+                j.bytes_done += budget;
+                return;
+              }
+              const auto t0 = Clock::now();
+              InputFile f = InputFile::open(e.path);
+              const auto& id = f.identity();
+              it.path = path_to_utf8(id.path);
+              it.size = static_cast<int64_t>(id.size);
+              it.mtime = id.mtime;
+              DigestList digests;
+              if (!req.algos.empty()) {
+                FileHashResult r = hash_open_file(f, req, &j.ctl, prog);
+                if (r.changed_during_read)
+                  throw Error(ErrorCode::ChangedDuringRead,
+                              "The file was modified while it was being read, so this result is not reliable.");
+                digests = r.digests;
+              }
+              const auto va = analyze_video_file(id.path, vo, &j.ctl, thumbs_dir_, prog);
+              it.seconds = std::chrono::duration<double>(Clock::now() - t0).count();
+              it.status = "ok";
+              it.digests = digests_json(digests);
+              json detail = {{"video", video_detail_json(va)}};
+              if (store_.has_hash_sets() && !digests.empty()) {
+                json known = known_matches(store_, digests);
+                if (!known.empty()) {
+                  bool bad = false;
+                  for (const auto& k : known) bad |= k["classification"] == "known_bad";
+                  ++(bad ? j.known_bad : j.known_good);
+                  detail["known"] = std::move(known);
+                }
+              }
+              it.detail = std::move(detail);
+              sampled += static_cast<int64_t>(va.frames.size());
+              decode_errors += va.decode_errors;
+              rec = to_video_record(va);
+            } catch (const Error& ex) {
+              if (ex.code() == ErrorCode::Cancelled) throw;
+              it.status = "error";
+              it.error = ex.what();
+              it.detail = {{"errorCode", std::string(error_code_name(ex.code()))}};
+            } catch (const std::exception& ex) {
+              it.status = "error";
+              it.error = std::string("Internal error: ") + ex.what();
+              log::error("job.item_internal_error", {{"path", it.path}, {"error", ex.what()}});
+            }
+            if (streamed < budget) j.bytes_done += budget - streamed;
+            record(std::move(it), std::nullopt, std::move(rec));
+          });
+      set_phase("grouping");
+      store_.flush();
+      const auto recs = store_.video_records({j.row.id, std::nullopt});
+      const auto grouping = group_videos(recs, kVideoDefaultMaxDistance, &j.ctl);
+      size_t grouped = 0;
+      for (const auto& g : grouping.groups) grouped += g.size();
+      extra["videos"] = {{"analysed", recs.size()},
+                         {"nonVideos", non_videos.load()},
+                         {"skippedByExtension", skipped_ext},
+                         {"framesSampled", sampled.load()},
+                         {"decodeErrors", decode_errors.load()},
+                         {"mode", sample_mode_name(vo.mode)},
+                         {"groups", grouping.groups.size()},
+                         {"groupedFiles", grouped},
+                         {"maxDistance", kVideoDefaultMaxDistance}};
 
     } else if (j.row.kind == "verify_expected") {
       const auto path = path_from_utf8(p["path"].get<std::string>());
@@ -1127,6 +1289,37 @@ void JobManager::run(Active& j) {
           } catch (const Error& e) {
             if (e.code() == ErrorCode::Cancelled) throw;
             detail["image"] = {{"error", e.what()}, {"errorCode", std::string(error_code_name(e.code()))}};
+          }
+        }
+        if (p.value("videoCompare", true) && video_candidate(ra.id.path, false) && video_candidate(rb.id.path, false)) {
+          set_phase("analyzing");
+          try {
+            // Every frame is hashed, so "all frames identical" is a complete statement.
+            VideoOptions vo;
+            vo.streams = vo.frames = vo.fingerprint = vo.thumbnail = true;
+            vo.mode = SampleMode::All;
+            j.bytes_total += static_cast<int64_t>(sa + sb);
+            VideoAnalysis va, vb;
+            std::exception_ptr xa, xb;
+            std::thread t2([&] {
+              try {
+                vb = analyze_video_file(rb.id.path, vo, &j.ctl, thumbs_dir_, prog);
+              } catch (...) {
+                xb = std::current_exception();
+              }
+            });
+            try {
+              va = analyze_video_file(ra.id.path, vo, &j.ctl, thumbs_dir_, prog);
+            } catch (...) {
+              xa = std::current_exception();
+            }
+            t2.join();
+            if (xa) std::rethrow_exception(xa);
+            if (xb) std::rethrow_exception(xb);
+            detail["video"] = video_compare_json(va, vb, kVideoDefaultMaxDistance);
+          } catch (const Error& e) {
+            if (e.code() == ErrorCode::Cancelled) throw;
+            detail["video"] = {{"error", e.what()}, {"errorCode", std::string(error_code_name(e.code()))}};
           }
         }
         if (!identical && p.value("byteDiff", true)) {

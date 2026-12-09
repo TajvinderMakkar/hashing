@@ -100,6 +100,7 @@ const PRIMARY_NAV: NavItem[] = [
   { route: 'verify', icon: 'verified_user', key: 'nav.verify', en: 'Verify / Compare' },
   { route: 'results', icon: 'assignment_turned_in', key: 'nav.results', en: 'Results View' },
   { route: 'images', icon: 'photo_library', key: 'nav.images', en: 'Image Analysis' },
+  { route: 'videos', icon: 'video_library', key: 'nav.videos', en: 'Video Analysis' },
 ];
 const SECONDARY_NAV: NavItem[] = [
   { route: 'batch', icon: 'layers', key: 'nav.batch', en: 'Batch Jobs' },

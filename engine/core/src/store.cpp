@@ -17,7 +17,30 @@ int64_t now_ms() {
 
 namespace {
 
-constexpr int kSchemaVersion = 3;
+constexpr int kSchemaVersion = 4;
+
+// v4: video analyses. Sampled frames and the per-second fingerprint are packed BLOBs
+// (see pack_frames / pack_fingerprint); they are always read whole for one video.
+constexpr const char* kSchemaV4 = R"sql(
+CREATE TABLE video_files(
+  item_id        INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  job_id         INTEGER NOT NULL,
+  container      TEXT NOT NULL,
+  codec          TEXT NOT NULL,
+  width          INTEGER NOT NULL,
+  height         INTEGER NOT NULL,
+  duration_ms    INTEGER NOT NULL,
+  fps            REAL NOT NULL,
+  frames_decoded INTEGER NOT NULL,
+  mode           TEXT NOT NULL,
+  interval_ms    INTEGER NOT NULL DEFAULT 0,
+  frame_count    INTEGER NOT NULL DEFAULT 0,
+  frames         BLOB,
+  fingerprint    BLOB,
+  thumb          BLOB
+);
+CREATE INDEX video_files_job ON video_files(job_id);
+)sql";
 
 // v3: image hashes. 64-bit perceptual hashes are stored as INTEGER (same bits, signed);
 // SHA-256 and PDQ values as 32-byte BLOBs.
@@ -276,6 +299,12 @@ void Store::migrate(sql::Db& db) {
     db.exec("PRAGMA user_version = 3");
     t.commit();
   }
+  if (ver < 4) {
+    sql::Transaction t(db);
+    db.exec(kSchemaV4);
+    db.exec("PRAGMA user_version = 4");
+    t.commit();
+  }
   // Imports that never finished (engine crashed or was killed) leave partial sets behind.
   // (Checked first: the delete scans the whole known_hashes table.)
   bool partial = false;
@@ -512,7 +541,8 @@ void Store::delete_job(int64_t id) {
     s.bind(1, id).run();
     if (db.changes() == 0) throw Error(ErrorCode::InvalidArgument, "Only finished jobs can be deleted.");
   });
-  ++image_version_;  // its image rows went with it (ON DELETE CASCADE)
+  ++image_version_;  // its image and video rows went with it (ON DELETE CASCADE)
+  ++video_version_;
 }
 
 int Store::mark_interrupted_jobs() {
@@ -524,8 +554,8 @@ int Store::mark_interrupted_jobs() {
 }
 
 // ---------------- items ----------------
-void Store::add_item(ItemRow r, std::optional<ImageRecord> image) {
-  enqueue([this, r = std::move(r), image = std::move(image)](sql::Db& db) {
+void Store::add_item(ItemRow r, std::optional<ImageRecord> image, std::optional<VideoRecord> video) {
+  enqueue([this, r = std::move(r), image = std::move(image), video = std::move(video)](sql::Db& db) {
     sql::Stmt s(db,
                 "INSERT INTO items(job_id,seq,kind,path,rel,size,mtime,status,error,cached,seconds,finished_utc,"
                 "digests,detail) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
@@ -568,7 +598,148 @@ void Store::add_item(ItemRow r, std::optional<ImageRecord> image) {
       s2.run();
       ++image_version_;
     }
+    if (video) {
+      sql::Stmt s3(db,
+                   "INSERT INTO video_files(item_id,job_id,container,codec,width,height,duration_ms,fps,frames_decoded,mode,"
+                   "interval_ms,frame_count,frames,fingerprint,thumb) "
+                   "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)");
+      const VideoRecord& v = *video;
+      s3.bind(1, id).bind(2, r.job_id).bind(3, v.container).bind(4, v.codec).bind(5, int64_t{v.width});
+      s3.bind(6, int64_t{v.height}).bind(7, v.duration_ms).bind(8, v.fps).bind(9, v.frames_decoded).bind(10, v.mode);
+      s3.bind(11, v.interval_ms).bind(12, static_cast<int64_t>(v.frames.size()));
+      const auto fb = pack_frames(v.frames);
+      const auto pb = pack_fingerprint(v.fingerprint);
+      if (fb.empty()) s3.bind_null(13);
+      else s3.bind_blob(13, fb.data(), fb.size());
+      if (pb.empty()) s3.bind_null(14);
+      else s3.bind_blob(14, pb.data(), pb.size());
+      if (v.thumb) s3.bind_blob(15, v.thumb->data(), v.thumb->size());
+      else s3.bind_null(15);
+      s3.run();
+      ++video_version_;
+    }
   });
+}
+
+// ---------------- video records ----------------
+namespace {
+
+void put_le(std::vector<uint8_t>& o, uint64_t v, int n) {
+  for (int i = 0; i < n; ++i) o.push_back(static_cast<uint8_t>(v >> (8 * i)));
+}
+uint64_t get_le(const uint8_t* p, int n) {
+  uint64_t v = 0;
+  for (int i = 0; i < n; ++i) v |= uint64_t{p[i]} << (8 * i);
+  return v;
+}
+constexpr size_t kFrameRec = 65, kFpRec = 9;
+
+}  // namespace
+
+std::vector<uint8_t> pack_frames(const std::vector<FrameRecord>& f) {
+  std::vector<uint8_t> o;
+  o.reserve(f.size() * kFrameRec);
+  for (const auto& r : f) {
+    put_le(o, static_cast<uint64_t>(r.index), 8);
+    put_le(o, static_cast<uint64_t>(r.pts_ms), 8);
+    o.push_back(static_cast<uint8_t>((r.key ? 1 : 0) | (r.scene ? 2 : 0)));
+    o.insert(o.end(), r.sha256.begin(), r.sha256.end());
+    put_le(o, r.phash, 8);
+    put_le(o, r.dhash, 8);
+  }
+  return o;
+}
+
+std::vector<FrameRecord> unpack_frames(std::span<const uint8_t> b) {
+  std::vector<FrameRecord> out;
+  out.reserve(b.size() / kFrameRec);
+  for (size_t off = 0; off + kFrameRec <= b.size(); off += kFrameRec) {
+    const uint8_t* p = b.data() + off;
+    FrameRecord r;
+    r.index = static_cast<int64_t>(get_le(p, 8));
+    r.pts_ms = static_cast<int64_t>(get_le(p + 8, 8));
+    r.key = (p[16] & 1) != 0;
+    r.scene = (p[16] & 2) != 0;
+    std::copy(p + 17, p + 49, r.sha256.begin());
+    r.phash = get_le(p + 49, 8);
+    r.dhash = get_le(p + 57, 8);
+    out.push_back(r);
+  }
+  return out;
+}
+
+std::vector<uint8_t> pack_fingerprint(const std::vector<FingerprintEntry>& f) {
+  std::vector<uint8_t> o;
+  o.reserve(f.size() * kFpRec);
+  for (const auto& e : f) {
+    put_le(o, e.phash, 8);
+    o.push_back(e.flat ? 1 : 0);
+  }
+  return o;
+}
+
+std::vector<FingerprintEntry> unpack_fingerprint(std::span<const uint8_t> b) {
+  std::vector<FingerprintEntry> out;
+  out.reserve(b.size() / kFpRec);
+  for (size_t off = 0; off + kFpRec <= b.size(); off += kFpRec) out.push_back({get_le(b.data() + off, 8), b[off + 8] != 0});
+  return out;
+}
+
+namespace {
+
+constexpr const char* kVideoCols =
+    "v.item_id,v.job_id,i.path,v.container,v.codec,v.width,v.height,v.duration_ms,v.fps,v.frames_decoded,v.mode,"
+    "v.interval_ms,v.frame_count,v.fingerprint,v.thumb";
+
+VideoRecord read_video(sql::Stmt& s) {
+  VideoRecord r;
+  r.item_id = s.i64(0);
+  r.job_id = s.i64(1);
+  r.path = s.text(2);
+  r.container = s.text(3);
+  r.codec = s.text(4);
+  r.width = static_cast<int>(s.i64(5));
+  r.height = static_cast<int>(s.i64(6));
+  r.duration_ms = s.i64(7);
+  r.fps = s.f64(8);
+  r.frames_decoded = s.i64(9);
+  r.mode = s.text(10);
+  r.interval_ms = s.i64(11);
+  r.frame_count = s.i64(12);
+  if (!s.is_null(13)) r.fingerprint = unpack_fingerprint(s.blob(13));
+  if (!s.is_null(14)) {
+    const auto b = s.blob(14);
+    if (b.size() == 32) {
+      Hash256 h;
+      std::copy(b.begin(), b.end(), h.begin());
+      r.thumb = h;
+    }
+  }
+  return r;
+}
+
+}  // namespace
+
+std::vector<VideoRecord> Store::video_records(const ImageScope& scope) {
+  std::lock_guard lk(reader_m_);
+  sql::Stmt s(*reader_db_, std::string("SELECT ") + kVideoCols +
+                               " FROM video_files v JOIN items i ON i.id=v.item_id JOIN jobs j ON j.id=v.job_id"
+                               " WHERE (?1 IS NULL OR v.job_id=?1) AND (?2 IS NULL OR j.case_id=?2) ORDER BY v.item_id");
+  s.bind(1, scope.job_id).bind(2, scope.case_id);
+  std::vector<VideoRecord> out;
+  while (s.step()) out.push_back(read_video(s));
+  return out;
+}
+
+std::optional<VideoRecord> Store::video_record(int64_t item_id, bool with_frames) {
+  std::lock_guard lk(reader_m_);
+  sql::Stmt s(*reader_db_, std::string("SELECT ") + kVideoCols +
+                               ",v.frames FROM video_files v JOIN items i ON i.id=v.item_id WHERE v.item_id=?1");
+  s.bind(1, item_id);
+  if (!s.step()) return std::nullopt;
+  VideoRecord r = read_video(s);
+  if (with_frames && !s.is_null(15)) r.frames = unpack_frames(s.blob(15));
+  return r;
 }
 
 namespace {

@@ -24,6 +24,7 @@
 
 #include "hashvault/algorithms.h"
 #include "hashvault/image.h"
+#include "hashvault/video.h"
 
 namespace hv {
 
@@ -103,8 +104,34 @@ struct ImageRecord {
 };
 
 struct ImageScope {
-  std::optional<int64_t> job_id, case_id;  // both empty = every image ever hashed
+  std::optional<int64_t> job_id, case_id;  // both empty = every image (or video) ever hashed
 };
+
+// Video analysis of one result item (table video_files): the source of video duplicate
+// groups, clip location and timeline compares.
+struct VideoRecord {
+  int64_t item_id = 0, job_id = 0;
+  std::string path;                  // read from items; ignored on insert
+  std::string container, codec;
+  int width = 0, height = 0;
+  int64_t duration_ms = 0;
+  double fps = 0;
+  int64_t frames_decoded = 0;
+  std::string mode;                  // sampling mode of `frames` ("" when frames were not hashed)
+  int64_t interval_ms = 0;
+  int64_t frame_count = 0;           // number of sampled frames stored
+  std::vector<FrameRecord> frames;   // loaded only when asked for
+  std::vector<FingerprintEntry> fingerprint;
+  std::optional<Hash256> thumb;      // thumbnail key (a frame hash)
+};
+
+// Packed forms stored in video_files (little-endian): frames are 65-byte records
+// (i64 index, i64 pts_ms, u8 flags 1=key 2=scene, 32-byte SHA-256, u64 pHash, u64 dHash),
+// fingerprints 9-byte records (u64 pHash, u8 flat).
+std::vector<uint8_t> pack_frames(const std::vector<FrameRecord>& f);
+std::vector<FrameRecord> unpack_frames(std::span<const uint8_t> b);
+std::vector<uint8_t> pack_fingerprint(const std::vector<FingerprintEntry>& f);
+std::vector<FingerprintEntry> unpack_fingerprint(std::span<const uint8_t> b);
 
 class Store {
  public:
@@ -133,8 +160,9 @@ class Store {
   int mark_interrupted_jobs();  // running/paused/queued at startup -> interrupted
 
   // Items.
-  // async; item.id is assigned by the database. `image` (optional) is stored with it.
-  void add_item(ItemRow item, std::optional<ImageRecord> image = std::nullopt);
+  // async; item.id is assigned by the database. `image` / `video` (optional) are stored with it.
+  void add_item(ItemRow item, std::optional<ImageRecord> image = std::nullopt,
+                std::optional<VideoRecord> video = std::nullopt);
   struct ItemPage {
     std::vector<ItemRow> items;
     int64_t total = 0;
@@ -169,6 +197,11 @@ class Store {
   // Changes whenever image rows are added or removed (cache key for similarity indexes).
   int64_t image_version() const { return image_version_.load(); }
 
+  // Video analyses (fingerprints always; sampled frames only with `with_frames`).
+  std::vector<VideoRecord> video_records(const ImageScope& scope);
+  std::optional<VideoRecord> video_record(int64_t item_id, bool with_frames);
+  int64_t video_version() const { return video_version_.load(); }
+
   // Dashboard metrics since a point in time (client's local midnight).
   json stats(int64_t since_utc_ms);
 
@@ -201,6 +234,7 @@ class Store {
   bool stop_ = false;
   std::atomic<int64_t> complete_sets_{0};
   std::atomic<int64_t> image_version_{0};
+  std::atomic<int64_t> video_version_{0};
   std::thread writer_;
 };
 

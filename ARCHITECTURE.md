@@ -1,6 +1,6 @@
 # HashVault — Architecture & Plan (Phase 0)
 
-Status: **Phases 0–3 complete** (engine, Electron app, image hashing). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
+Status: **Phases 0–4 complete** (engine, Electron app, image hashing, video hashing). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
 
 This document covers what is in the project folder, the full UI inventory, every place dummy data must be replaced, the toolchain, the architecture, the CPU/CUDA compute-backend design, and the phased plan. Decisions I made with sensible defaults are marked **[Decision]**. Questions that need an answer are in §14.
 
@@ -491,6 +491,25 @@ Each phase ends with: build, run tests, run the app, short summary to you, git c
 Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are store + UI work); PDF/DFXML reports in Phase 2; ZIP/ISO entries in Phase 1 (crypto over archive streams); PDQ in Phase 3.
 
 ## 15. Implementation notes (differences from the plan)
+
+### Phase 4: video hashing (2026-12-09)
+
+The full specification, measurements and limitations are in [docs/VIDEO_HASHING.md](docs/VIDEO_HASHING.md).
+
+- **FFmpeg 9.1** from vcpkg, LGPL-2.1+ shared DLLs (`avcodec`, `avformat`, `avutil`, `swscale`, with `dav1d` and `libz`). CMake stops if swscale is missing, and a unit test fails if `avcodec_license()` is not LGPL.
+- **Hardware decoding is D3D11VA only**, not D3D11VA/DXVA2 as planned. D3D11VA covers every DirectX 11 GPU on Windows 10/11, and DXVA2 would add a second code path with no extra hardware. Hardware and software frame hashes are tested to be identical. NVDEC is left to Phase 5.
+- **Frame hash** is a SHA-256 over decoded samples with a fixed header (`HVVF1`), so it survives remuxing. Perceptual matching uses a one-pHash-per-second fingerprint.
+- **Library matching** seeds candidate pairs with exact 16-bit chunk lookups (seed distance 3), then aligns each pair at the full threshold. Measured: 255 ms for 1,000 videos of 600 s, against 24 s exhaustive, with the same pairs found.
+- **New engine pieces:**
+  - The `video_scan` job kind.
+  - The `params.video` option for `file_hash`, and `videoCompare` for two-file `compare`.
+  - The RPC methods `video.frames`, `video.groups`, `video.locate` and `video.compareTimeline`.
+  - `fs.probe` reports video media details.
+  - SQLite schema v4, with a `video_files` table (frames and fingerprint stored packed).
+- **App:** a Video Analysis screen (scan, groups, locate, timeline compare), video panels in Job view and Verify, and the "G" category in New Hash Job.
+- **Not done in Phase 4:**
+  - Audio fingerprints.
+  - Video hashes in PDF and CSV exports: they are in the JSON export through each item's `detail`.
 
 ### Phase 3: image hashing (2026-12-09)
 

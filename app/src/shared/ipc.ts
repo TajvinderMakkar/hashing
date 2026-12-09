@@ -22,6 +22,21 @@ const imageOptions = z
 export const perceptualAlgos = ['phash', 'dhash', 'ahash', 'whash', 'pdq'] as const;
 const similarityAlgo = z.enum(['pixel', ...perceptualAlgos]);
 const imageScope = z.object({ jobId: id.optional(), caseId: id.optional() }).strict();
+export const sampleModes = ['scene', 'keyframes', 'interval', 'all'] as const;
+const videoOptions = z
+  .object({
+    streams: z.boolean().optional(),
+    frames: z.boolean().optional(),
+    mode: z.enum(sampleModes).optional(),
+    intervalSec: z.number().min(0.04).max(3600).optional(),
+    sceneThreshold: z.number().int().min(1).max(255).optional(),
+    fingerprint: z.boolean().optional(),
+    thumbnail: z.boolean().optional(),
+    hwDecode: z.boolean().optional(),
+  })
+  .strict();
+const videoDistance = z.number().int().min(0).max(32);
+const videoSide = z.union([z.object({ itemId: id }).strict(), z.object({ path: pathStr }).strict()]);
 
 export const jobParams = {
   file_hash: z
@@ -34,6 +49,16 @@ export const jobParams = {
       compareWithHistory: z.boolean().optional(),
       walk: walk.optional(),
       image: imageOptions.optional(),
+      video: videoOptions.optional(),
+    })
+    .strict(),
+  video_scan: z
+    .object({
+      inputs: z.array(pathStr).min(1).max(100000),
+      algorithms: z.array(algoKey).max(20).optional(),
+      detectByContent: z.boolean().optional(),
+      video: videoOptions.optional(),
+      walk: walk.optional(),
     })
     .strict(),
   image_scan: z
@@ -50,7 +75,7 @@ export const jobParams = {
     .object({ manifest: pathStr, baseDir: pathStr.optional(), algorithm: algoKey.optional(), detectNew: z.boolean().optional() })
     .strict(),
   compare: z
-    .object({ a: pathStr, b: pathStr, algorithms: z.array(algoKey).max(20).optional(), byteDiff: z.boolean().optional(), imageCompare: z.boolean().optional(), walk: walk.optional() })
+    .object({ a: pathStr, b: pathStr, algorithms: z.array(algoKey).max(20).optional(), byteDiff: z.boolean().optional(), imageCompare: z.boolean().optional(), videoCompare: z.boolean().optional(), walk: walk.optional() })
     .strict(),
   library_import: z
     .object({ path: pathStr, name: text(200), classification: z.enum(['known_good', 'known_bad', 'unknown']), format: z.enum(['auto', 'nsrl', 'list']).optional() })
@@ -61,6 +86,7 @@ export type JobKind = keyof typeof jobParams;
 const jobStart = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('file_hash'), params: jobParams.file_hash, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
   z.object({ kind: z.literal('image_scan'), params: jobParams.image_scan, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
+  z.object({ kind: z.literal('video_scan'), params: jobParams.video_scan, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
   z.object({ kind: z.literal('verify_expected'), params: jobParams.verify_expected, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
   z.object({ kind: z.literal('verify_manifest'), params: jobParams.verify_manifest, caseId: id.nullable().optional() }).strict(),
   z.object({ kind: z.literal('compare'), params: jobParams.compare, caseId: id.nullable().optional(), hmacKey: hmacKey.optional() }).strict(),
@@ -124,6 +150,19 @@ export const engineMethods = {
     })
     .strict()
     .refine((o) => [o.itemId, o.path, o.hash].filter((v) => v !== undefined).length === 1, 'Give exactly one of itemId, path or hash.'),
+  'video.frames': z.object({ itemId: id, ...page }).strict(),
+  'video.groups': z.object({ scope: imageScope.optional(), maxDistance: videoDistance.optional(), ...page }).strict(),
+  'video.locate': z
+    .object({
+      path: pathStr.optional(),
+      hash: z.string().regex(/^[0-9a-fA-F]{16}$/).optional(),
+      scope: imageScope.optional(),
+      maxDistance: videoDistance.optional(),
+      limit: z.number().int().min(1).max(500).optional(),
+    })
+    .strict()
+    .refine((o) => (o.path === undefined) !== (o.hash === undefined), 'Give exactly one of path or hash.'),
+  'video.compareTimeline': z.object({ a: videoSide, b: videoSide, maxDistance: videoDistance.optional() }).strict(),
 } as const;
 export type EngineMethod = keyof typeof engineMethods;
 

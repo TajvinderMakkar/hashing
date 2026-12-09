@@ -14,6 +14,7 @@ import { href, navigate } from '../router';
 import { useApp } from '../store/app';
 import { classificationMeta } from './Libraries';
 import { ImageComparePanel, ImageDetailPanel, Thumb } from '../components/image';
+import { VideoComparePanel, VideoDetailPanel, modeLabel } from '../components/video';
 
 const PAGE = 200;
 
@@ -65,7 +66,8 @@ function LivePanel({ job, live }: { job: Job; live: LiveJob | undefined }) {
       toast('error', errorMessage(e));
     }
   };
-  const phase = { scanning: t('phase.scanning', 'Finding files…'), hashing: t('phase.hashing', 'Hashing'), comparing: t('phase.comparing', 'Comparing bytes'), finished: t('phase.finished', 'Finishing'), importing: t('phase.importing', 'Importing hashes'), analyzing: t('phase.analyzing', 'Analysing images'), grouping: t('phase.grouping', 'Finding duplicate and similar images'), queued: t('phase.queued', 'Waiting in queue') }[l?.phase ?? 'queued'] ?? l?.phase;
+  const phase = { scanning: t('phase.scanning', 'Finding files…'), hashing: t('phase.hashing', 'Hashing'), comparing: t('phase.comparing', 'Comparing bytes'), finished: t('phase.finished', 'Finishing'), importing: t('phase.importing', 'Importing hashes'), analyzing: job.kind === 'video_scan' ? t('phase.analyzingVideos', 'Decoding and analysing videos') : job.kind === 'compare' ? t('phase.analyzingMedia', 'Decoding and comparing content') : t('phase.analyzing', 'Analysing images'),
+    grouping: job.kind === 'video_scan' ? t('phase.groupingVideos', 'Finding videos with the same content') : t('phase.grouping', 'Finding duplicate and similar images'), queued: t('phase.queued', 'Waiting in queue') }[l?.phase ?? 'queued'] ?? l?.phase;
   return (
     <section aria-label={t('job.progressAria', 'Job progress')} className={`${SURF} p-lg flex flex-col gap-md`}>
       <div className="flex flex-wrap items-center justify-between gap-md">
@@ -218,6 +220,7 @@ function DetailView({ item, job, onAck }: { item: Item; job: Job; onAck: () => v
           </div>
         )}
         {d.image && (item.kind === 'compare_pair' ? <ImageComparePanel cmp={d.image} /> : <ImageDetailPanel image={d.image} />)}
+        {d.video && (item.kind === 'compare_pair' ? <VideoComparePanel cmp={d.video} /> : <VideoDetailPanel video={d.video} itemId={d.video.error ? undefined : item.id} />)}
         {d.piecewise && (
           <div className={`p-md rounded ${SUBTLE} border ${BO} flex flex-col gap-xs`}>
             <div className={`font-label text-label-md ${T1}`}>{t('job.piecewise', 'Piecewise hashing: {n} blocks of {s}', { n: formatNumber(d.piecewise.blockCount, loc), s: formatBytes(d.piecewise.blockSize, loc) })}</div>
@@ -424,6 +427,22 @@ export function JobView({ id, exportFormat }: { id: number; exportFormat?: strin
             ni: formatNumber((job.summary.images.nonImages ?? 0) + (job.summary.images.skippedByExtension ?? 0), loc) })}
         </Alert>
       )}
+      {job.kind === 'video_scan' && job.state === 'completed' && job.summary?.videos && (
+        <Alert tone="info" icon="video_library"
+          title={t('job.vidScanTitle', '{n} videos analysed: {g} groups of videos with the same content', {
+            n: formatNumber(job.summary.videos.analysed, loc), g: formatNumber(job.summary.videos.groups, loc) })}
+          action={<Button kind="primary" icon="video_library" onClick={() => navigate('videos', undefined, { job: String(job.id) })}>{t('job.viewGroups', 'View groups')}</Button>}>
+          {t('job.vidScanText', '{gf} videos share their content with another; {fs} frames hashed ({mode}). {nv} files were not videos.', {
+            gf: formatNumber(job.summary.videos.groupedFiles, loc), fs: formatNumber(job.summary.videos.framesSampled, loc), mode: modeLabel(job.summary.videos.mode, t),
+            nv: formatNumber((job.summary.videos.nonVideos ?? 0) + (job.summary.videos.skippedByExtension ?? 0), loc) })}
+          {(job.summary.videos.decodeErrors ?? 0) > 0 && ` ${t('job.vidDecodeErrors', '{n} decoding errors were found; open a video to see where.', { n: formatNumber(job.summary.videos.decodeErrors, loc) })}`}
+        </Alert>
+      )}
+      {job.kind === 'file_hash' && job.state === 'completed' && (job.summary?.videos?.errors ?? 0) > 0 && (
+        <Alert tone="warning" icon="videocam_off" title={t('job.vidErrors', '{n} videos could not be decoded for video analysis', { n: job.summary.videos.errors })}>
+          {t('job.vidErrorsText', 'Their file hashes are complete. Open a file to see why its video analysis failed.')}
+        </Alert>
+      )}
       {job.kind === 'file_hash' && job.state === 'completed' && (job.summary?.images?.errors ?? 0) > 0 && (
         <Alert tone="warning" icon="broken_image" title={t('job.imgErrors', '{n} images could not be decoded for image analysis', { n: job.summary.images.errors })}>
           {t('job.imgErrorsText', 'Their file hashes are complete. Open a file to see why its image analysis failed.')}
@@ -477,6 +496,7 @@ export function JobView({ id, exportFormat }: { id: number; exportFormat?: strin
                     <td className="px-md py-md max-w-[360px]">
                       <div className="flex items-start gap-sm">
                       {it.detail?.image?.thumbnail && <Thumb hex={it.detail.image.thumbnail} alt={baseName(it.path)} size={64} />}
+                      {it.detail?.video?.thumb && <Thumb hex={it.detail.video.thumb} alt={baseName(it.path)} size={64} />}
                       <div className="min-w-0">
                       <button type="button" onClick={() => setOpenItem(open ? null : it.id)} aria-expanded={open}
                         className={`text-left font-label text-label-md ${T1} hover:underline ${FV} break-all`}>
@@ -485,6 +505,7 @@ export function JobView({ id, exportFormat }: { id: number; exportFormat?: strin
                       <div className={`font-body text-label-sm ${T2} tabular-nums`}>{formatBytes(it.size, loc)} • {utcString(it.finishedUtc)}{it.cached ? ` • ${t('job.cached', 'cached')}` : ''}</div>
                       {it.error && <div className="font-label text-label-sm text-error break-words">{it.error}</div>}
                       {it.detail?.image?.error && <div className="font-label text-label-sm text-warning break-words">{t('job.imgItemError', 'Image analysis failed: {e}', { e: it.detail.image.error })}</div>}
+                      {it.detail?.video?.error && <div className="font-label text-label-sm text-warning break-words">{t('job.vidItemError', 'Video analysis failed: {e}', { e: it.detail.video.error })}</div>}
                       </div>
                       </div>
                     </td>

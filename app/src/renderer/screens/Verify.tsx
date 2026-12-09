@@ -3,6 +3,7 @@ import { call, errorMessage, native, pathForFile } from '../api/client';
 import type { Item, Job, ManifestInfo, Probe } from '../api/types';
 import { PageHeader } from '../components/Shell';
 import { ImageComparePanel } from '../components/image';
+import { VideoComparePanel } from '../components/video';
 import {
   Alert, BO, Badge, Button, FV, HashText, INPUT, Icon, ProgressBar, SUBTLE, SURF, StatusBadge, T1, T2, TBODY, TH, THEAD, statusMeta,
 } from '../components/ui';
@@ -251,6 +252,7 @@ function CompareTab() {
         </div>
       )}
       {run.done && item && !isFolder && item.detail?.image && <ImageComparePanel cmp={item.detail.image} />}
+      {run.done && item && !isFolder && item.detail?.video && <VideoComparePanel cmp={item.detail.video} />}
       {run.done && isFolder && run.job && (
         <>
           <div className="flex flex-wrap gap-sm font-label text-label-sm">

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <set>
 
 #include "hashvault/error.h"
@@ -20,6 +21,7 @@
 #include "hashvault/probe.h"
 #include "hashvault/system_info.h"
 #include "hashvault/text.h"
+#include "hashvault/video_analysis.h"
 
 namespace hv {
 namespace {
@@ -129,6 +131,39 @@ json member_json(const ImageRecord& r, int distance) {
           {"distance", distance}};
 }
 
+// ---- video helpers ----
+int read_video_distance(const json& p) {
+  if (!p.contains("maxDistance") || p["maxDistance"].is_null()) return kVideoDefaultMaxDistance;
+  if (!p["maxDistance"].is_number_integer()) throw Error(ErrorCode::InvalidArgument, "\"maxDistance\" must be a whole number.");
+  const int d = p["maxDistance"].get<int>();
+  if (d < 0 || d > 32) throw Error(ErrorCode::InvalidArgument, "\"maxDistance\" must be between 0 and 32.");
+  return d;
+}
+
+json video_member_json(const VideoRecord& r) {
+  return {{"itemId", r.item_id},
+          {"jobId", r.job_id},
+          {"path", r.path},
+          {"container", r.container},
+          {"codec", r.codec},
+          {"width", r.width},
+          {"height", r.height},
+          {"durationMs", r.duration_ms},
+          {"fps", std::round(r.fps * 1000) / 1000},
+          {"seconds", r.fingerprint.size()},
+          {"usableSeconds", usable_seconds(r.fingerprint)},
+          {"mode", r.mode},
+          {"framesSampled", r.frame_count},
+          {"thumbnail", r.thumb ? json(to_hex(*r.thumb)) : json(nullptr)}};
+}
+
+json alignment_json(const Alignment& a) {
+  return {{"offsetSec", a.offset},
+          {"matchedSeconds", a.matched},
+          {"comparedSeconds", a.compared},
+          {"meanDistance", std::round(a.mean_distance * 100) / 100}};
+}
+
 }  // namespace
 
 std::shared_ptr<const std::vector<ImageRecord>> Service::image_records(const ImageScope& scope) {
@@ -198,6 +233,7 @@ json Service::engine_info() {
   const auto& c = cpu_info();
   json libs = json::array();
   for (const auto& [n, v] : crypto_library_versions()) libs.push_back({{"name", n}, {"version", v}});
+  for (const auto& [n, v] : ffmpeg_versions()) libs.push_back({{"name", n}, {"version", v}});
   return {{"name", "HashVault Engine"},
           {"version", cfg_.version},
           {"protocolVersion", RpcServer::kProtocolVersion},
@@ -207,6 +243,7 @@ json Service::engine_info() {
           {"gpu", {{"available", false}, {"included", false},
                    {"reason", "GPU acceleration is not included in this build."}}},
           {"libraries", libs},
+          {"videoHardwareDecode", hw_decode_available() ? "D3D11VA" : "none"},
           {"dataDir", path_to_utf8(cfg_.data_dir)},
           {"logFile", path_to_utf8(log::current_log_file())},
           {"network", "none"},
@@ -257,7 +294,29 @@ void Service::register_methods() {
     json out = json::array();
     for (const auto& v : p["paths"]) {
       if (!v.is_string()) throw Error(ErrorCode::InvalidArgument, "Paths must be text.");
-      out.push_back(probe_path(path_from_utf8(v.get<std::string>())));
+      const auto path = path_from_utf8(v.get<std::string>());
+      json r = probe_path(path);
+      // Videos: container and codecs from the header, e.g. "MP4 Video (H.264 + AAC)".
+      if (r.value("category", "") == "video" || (r.value("exists", false) && !r.value("isDir", false) &&
+                                                 is_video_extension(path) && r.value("category", "") != "image")) {
+        try {
+          const VideoProbe vp = probe_video_file(path);
+          r["category"] = vp.video_stream >= 0 ? "video" : "audio";
+          r["label"] = describe_video(vp, path);
+          json media = {{"durationMs", vp.duration_ms}};
+          if (vp.video_stream >= 0) {
+            const auto& s = vp.streams[static_cast<size_t>(vp.video_stream)];
+            media["width"] = s.width;
+            media["height"] = s.height;
+            media["codec"] = s.codec;
+            media["fps"] = std::round(s.fps * 1000) / 1000;
+          }
+          r["media"] = media;
+        } catch (const Error&) {
+          // Not readable as media: keep the signature-based label.
+        }
+      }
+      out.push_back(std::move(r));
     }
     return out;
   });
@@ -556,6 +615,177 @@ void Service::register_methods() {
     }
     return json{{"algorithm", algo}, {"maxDistance", maxd}, {"query", qj},       {"searched", searched},
                 {"found", found},    {"usedIndex", used_index}, {"truncated", found > limit}, {"hits", hits}};
+  });
+
+  // ---- video ----
+  // Sampled frames of one analysed video, paged.
+  r.on("video.frames", [this](const json& p) {
+    store_->flush();
+    const auto rec = store_->video_record(get_id(p, "itemId"), true);
+    if (!rec) throw Error(ErrorCode::NotFound, "This result has no video analysis.");
+    const size_t offset = static_cast<size_t>(std::max<int64_t>(0, p.value("offset", int64_t{0})));
+    const size_t limit = static_cast<size_t>(clamp_limit(p, 100, 1000));
+    json frames = json::array();
+    for (size_t i = offset; i < rec->frames.size() && frames.size() < limit; ++i) frames.push_back(frame_json(rec->frames[i]));
+    return json{{"video", video_member_json(*rec)}, {"intervalMs", rec->interval_ms}, {"total", rec->frames.size()},
+                {"offset", offset}, {"frames", frames}};
+  });
+
+  // Duplicate groups: videos whose per-second fingerprints line up (any offset) on at least
+  // half of the shorter video, connected transitively. Paged by group, largest first.
+  r.on("video.groups", [this](const json& p) {
+    const ImageScope scope = read_scope(p);
+    const int maxd = read_video_distance(p);
+    store_->flush();
+    const auto recs = store_->video_records(scope);
+    const auto g = group_videos(recs, maxd, nullptr);
+    const size_t offset = static_cast<size_t>(std::max(0, p.value("offset", 0)));
+    const size_t limit = static_cast<size_t>(clamp_limit(p, 50, 500));
+    constexpr size_t kMaxMembers = 200;
+    size_t files = 0;
+    for (const auto& grp : g.groups) files += grp.size();
+    json groups = json::array();
+    for (size_t gi = offset; gi < g.groups.size() && groups.size() < limit; ++gi) {
+      const auto& m = g.groups[gi];
+      const VideoRecord& rep = recs[m[0]];
+      json members = json::array();
+      for (size_t k = 0; k < m.size() && k < kMaxMembers; ++k) {
+        json mj = video_member_json(recs[m[k]]);
+        if (k > 0) {
+          // Position against the first member (linked members may only match through others).
+          const auto al = align_fingerprints(rep.fingerprint, recs[m[k]].fingerprint, maxd);
+          mj["alignment"] = al ? alignment_json(*al) : json(nullptr);
+        }
+        members.push_back(std::move(mj));
+      }
+      groups.push_back({{"index", gi}, {"size", m.size()}, {"truncated", m.size() > kMaxMembers}, {"members", members}});
+    }
+    return json{{"maxDistance", maxd},           {"videos", recs.size()},     {"considered", g.considered},
+                {"totalGroups", g.groups.size()}, {"totalFiles", files},      {"groups", groups}};
+  });
+
+  // Where does a picture or a clip appear? An image (path, or a 16-digit pHash) is compared
+  // with every sampled frame and fingerprint second; a video is aligned second by second.
+  r.on("video.locate", [this](const json& p) {
+    const ImageScope scope = read_scope(p);
+    const int maxd = read_video_distance(p);
+    const size_t limit = static_cast<size_t>(clamp_limit(p, 50, 500));
+    std::optional<uint64_t> qhash;
+    std::vector<FingerprintEntry> clip;
+    json query = json::object();
+    if (p.contains("path")) {
+      const auto path = path_from_utf8(get_str(p, "path"));
+      if (looks_like_image(path)) {
+        const DecodedImage img = decode_image_file(path, nullptr);
+        qhash = perceptual_hashes(img).phash;
+        query = {{"kind", "image"}, {"path", path_to_utf8(path)}, {"phash", hex64(*qhash)}};
+      } else {
+        VideoOptions vo;
+        vo.streams = vo.frames = vo.thumbnail = false;
+        vo.fingerprint = true;
+        const auto va = analyze_video_file(path, vo, nullptr, {});
+        clip = va.fingerprint;
+        if (usable_seconds(clip) == 0)
+          throw Error(ErrorCode::InvalidArgument, "The clip has no usable second (it is blank or too short).");
+        query = {{"kind", "video"}, {"path", path_to_utf8(path)}, {"seconds", clip.size()}, {"usableSeconds", usable_seconds(clip)}};
+      }
+    } else if (p.contains("hash")) {
+      qhash = parse_hex64(normalize_hex(get_str(p, "hash")));
+      if (!qhash) throw Error(ErrorCode::InvalidArgument, "A pHash has 16 hex digits.");
+      query = {{"kind", "image"}, {"phash", hex64(*qhash)}};
+    } else {
+      throw Error(ErrorCode::InvalidArgument, "Give \"path\" or \"hash\".");
+    }
+    store_->flush();
+    const auto recs = store_->video_records(scope);
+    struct Hit {
+      json j;
+      int distance;
+      int matched;
+    };
+    std::vector<Hit> hits;
+    for (const auto& r0 : recs) {
+      if (qhash) {
+        int best = maxd + 1;
+        int64_t at = 0;
+        json where = json::object();
+        for (size_t s = 0; s < r0.fingerprint.size(); ++s) {
+          if (r0.fingerprint[s].flat) continue;
+          const int d = hamming64(r0.fingerprint[s].phash, *qhash);
+          if (d < best) {
+            best = d;
+            at = static_cast<int64_t>(s) * kFingerprintStepMs;
+            where = {{"source", "fingerprint"}, {"second", s}};
+          }
+        }
+        // Sampled frames give exact times (they are loaded only for videos that have them).
+        if (r0.frame_count > 0) {
+          const auto full = store_->video_record(r0.item_id, true);
+          if (full)
+            for (const auto& f : full->frames) {
+              const int d = hamming64(f.phash, *qhash);
+              if (d < best || (d == best && where.value("source", "") != "frame")) {
+                best = d;
+                at = f.pts_ms;
+                where = {{"source", "frame"}, {"frameIndex", f.index}, {"frameSha256", to_hex(f.sha256)}};
+              }
+            }
+        }
+        if (best <= maxd) {
+          json j = video_member_json(r0);
+          j["atMs"] = at;
+          j["distance"] = best;
+          j["match"] = where;
+          hits.push_back({std::move(j), best, 0});
+        }
+      } else {
+        const auto al = align_fingerprints(r0.fingerprint, clip, maxd);
+        if (al && is_clip_alignment(*al, usable_seconds(clip))) {
+          json j = video_member_json(r0);
+          j["atMs"] = -al->offset * kFingerprintStepMs;  // clip second 0 = this video's second -offset
+          j["alignment"] = alignment_json(*al);
+          hits.push_back({std::move(j), static_cast<int>(std::lround(al->mean_distance)), al->matched});
+        }
+      }
+    }
+    std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+      return a.matched != b.matched ? a.matched > b.matched : a.distance < b.distance;
+    });
+    json out = json::array();
+    for (size_t i = 0; i < hits.size() && i < limit; ++i) out.push_back(std::move(hits[i].j));
+    return json{{"query", query},          {"maxDistance", maxd}, {"searched", recs.size()},
+                {"found", hits.size()},    {"truncated", hits.size() > limit}, {"hits", out}};
+  });
+
+  // Second-by-second comparison of two videos: analysed results (itemId) or files (path).
+  r.on("video.compareTimeline", [this](const json& p) {
+    const int maxd = read_video_distance(p);
+    auto side = [&](const char* key, json& info) -> std::vector<FingerprintEntry> {
+      if (!p.contains(key) || !p[key].is_object()) throw Error(ErrorCode::InvalidArgument, std::string("Missing \"") + key + "\".");
+      const json& o = p[key];
+      if (o.contains("itemId")) {
+        store_->flush();
+        const auto rec = store_->video_record(get_id(o, "itemId"), false);
+        if (!rec) throw Error(ErrorCode::NotFound, "This result has no video analysis.");
+        if (rec->fingerprint.empty()) throw Error(ErrorCode::InvalidArgument, "This video was analysed without a fingerprint.");
+        info = video_member_json(*rec);
+        return rec->fingerprint;
+      }
+      const auto path = path_from_utf8(get_str(o, "path"));
+      VideoOptions vo;
+      vo.streams = vo.frames = false;
+      vo.fingerprint = vo.thumbnail = true;
+      const auto va = analyze_video_file(path, vo, nullptr, cfg_.data_dir / L"thumbs");
+      info = {{"path", path_to_utf8(path)}, {"video", video_detail_json(va)}};
+      return va.fingerprint;
+    };
+    json ia, ib;
+    const auto fa = side("a", ia);
+    const auto fb = side("b", ib);
+    json t = timeline_json(compare_timeline(fa, fb, maxd), usable_seconds(fa), usable_seconds(fb), maxd);
+    t["a"] = ia;
+    t["b"] = ib;
+    return t;
   });
 }
 

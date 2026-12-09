@@ -53,7 +53,7 @@ export interface EngineHealth {
 }
 
 export type JobState = 'queued' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed' | 'interrupted';
-export type JobKind = 'file_hash' | 'image_scan' | 'verify_expected' | 'verify_manifest' | 'compare' | 'library_import';
+export type JobKind = 'file_hash' | 'image_scan' | 'video_scan' | 'verify_expected' | 'verify_manifest' | 'compare' | 'library_import';
 
 export interface Job {
   id: number;
@@ -83,7 +83,7 @@ export interface Item {
   id: number;
   jobId: number;
   seq: number;
-  kind: 'file' | 'archive' | 'manifest_entry' | 'compare_pair' | 'image';
+  kind: 'file' | 'archive' | 'manifest_entry' | 'compare_pair' | 'image' | 'video';
   path: string;
   rel: string;
   size: number | null;
@@ -111,6 +111,7 @@ export interface Probe {
   entriesCapped?: boolean;
   mtimeUtc?: number;
   error?: string;
+  media?: { durationMs: number; width?: number; height?: number; codec?: string; fps?: number };
 }
 
 export interface Stats {
@@ -243,6 +244,152 @@ export interface SimilarityQuery {
   usedIndex: boolean;
   truncated: boolean;
   hits: SimilarMember[];
+}
+
+// ---- videos (engine/core/src/video_analysis.cpp) ----
+export type SampleMode = 'scene' | 'keyframes' | 'interval' | 'all';
+
+export interface VideoStream {
+  index: number;
+  type: 'video' | 'audio' | 'subtitle' | 'data' | 'attachment';
+  codec: string;
+  codecLong: string;
+  profile?: string;
+  width?: number;
+  height?: number;
+  pixFmt?: string;
+  bitDepth?: number;
+  fps?: number;
+  coverArt?: boolean;
+  sampleRate?: number;
+  channels?: number;
+  language?: string;
+  frames?: number;
+  bitrate?: number;
+  durationMs?: number;
+  packets?: number;
+  bytes?: number;
+  sha256?: string;
+}
+
+export interface VideoFrame {
+  index: number;
+  ptsMs: number;
+  key: boolean;
+  scene: boolean;
+  sha256: string;
+  phash: string;
+  dhash: string;
+}
+
+export interface VideoDetail {
+  container: string;
+  containerLong: string;
+  durationMs: number;
+  bitrate: number;
+  tags: Record<string, string>;
+  videoStream: number;
+  streams: VideoStream[];
+  notes: string[];
+  decoder?: string;
+  frameFormat?: string;
+  framesDecoded?: number;
+  keyframes?: number;
+  decodeErrors?: number;
+  mode?: SampleMode;
+  intervalMs?: number;
+  sceneThreshold?: number;
+  scenes?: number;
+  framesSampled?: number;
+  framesTruncated?: boolean;
+  firstFrames?: VideoFrame[];
+  fingerprintSeconds?: number;
+  usableSeconds?: number;
+  thumb?: string;
+  error?: string;
+  errorCode?: string;
+}
+
+export type TimelineState = 'same' | 'different' | 'missing' | 'flat';
+export interface Timeline {
+  maxDistance: number;
+  aligned: boolean;
+  offsetSec?: number;
+  matchedSeconds?: number;
+  comparedSeconds?: number;
+  meanDistance?: number;
+  same: number;
+  different: number;
+  missing: number;
+  flat: number;
+  usableA: number;
+  usableB: number;
+  verdict: 'same_content' | 'overlapping' | 'different';
+  cells: [number, number, number, TimelineState][]; // [aSecond, bSecond, distance, state]
+}
+
+export interface VideoCompare {
+  a: VideoDetail;
+  b: VideoDetail;
+  streams: { type: string; a: number; b: number | null; equal: boolean }[];
+  frames?: { mode: SampleMode; sameMode: boolean; sampledA: number; sampledB: number; identical: number; allIdentical: boolean };
+  timeline?: Timeline;
+  error?: string;
+}
+
+export interface VideoMember {
+  itemId: number;
+  jobId: number;
+  path: string;
+  container: string;
+  codec: string;
+  width: number;
+  height: number;
+  durationMs: number;
+  fps: number;
+  seconds: number;
+  usableSeconds: number;
+  mode: string;
+  framesSampled: number;
+  thumbnail: string | null;
+  alignment?: { offsetSec: number; matchedSeconds: number; comparedSeconds: number; meanDistance: number } | null;
+}
+
+export interface VideoGroups {
+  maxDistance: number;
+  videos: number;
+  considered: number;
+  totalGroups: number;
+  totalFiles: number;
+  groups: { index: number; size: number; truncated: boolean; members: VideoMember[] }[];
+}
+
+export interface VideoLocateHit extends VideoMember {
+  atMs: number;
+  distance?: number;
+  match?: { source: 'frame' | 'fingerprint'; second?: number; frameIndex?: number; frameSha256?: string };
+}
+
+export interface VideoLocate {
+  query: { kind: 'image' | 'video'; path?: string; phash?: string; seconds?: number; usableSeconds?: number };
+  maxDistance: number;
+  searched: number;
+  found: number;
+  truncated: boolean;
+  hits: VideoLocateHit[];
+}
+
+export interface VideoFrames {
+  video: VideoMember;
+  intervalMs: number;
+  total: number;
+  offset: number;
+  frames: VideoFrame[];
+}
+
+export interface TimelineCompare extends Timeline {
+  a: VideoMember | { path: string; video: VideoDetail };
+  b: VideoMember | { path: string; video: VideoDetail };
 }
 
 export interface ManifestInfo {
