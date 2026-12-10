@@ -2,10 +2,19 @@
 
 HashVault is closed source. It uses the open-source components below; none of them is under the GPL.
 
-This file lists the native components shipped next to `hashvault_engine.exe` as of Phase 5. Phase 7 (packaging) will add:
+The installer puts every notice under `<install folder>\resources\licenses\`:
 
-- the full licence texts, copied from `engine/vcpkg_installed/x64-windows-hv/share/<port>/copyright`, into the installer;
-- the Electron, Chromium and npm dependencies, whose notices are in `app/node_modules/electron/dist/LICENSES.chromium.html` and each package's `LICENSE` file.
+| Folder or file | Contents |
+|---|---|
+| `native\<port>.txt` | The full licence text of each native component, copied from vcpkg's `share/<port>/copyright`. This includes the LGPL-2.1, LGPL-3.0 and GPL-3.0 texts that the LGPL components require. |
+| `native\pdq.txt` | PDQ's licence |
+| `native\nvidia-cuda-runtime.txt` | The CUDA Toolkit EULA (GPU build only) |
+| `npm\*.txt` | Licences of the npm packages bundled into the app window (see "App window and Electron" below) |
+| `THIRD_PARTY_LICENSES.md` | This file |
+
+Electron's licence (`LICENSE.electron.txt`) and Chromium's notices (`LICENSES.chromium.html`) sit in the install folder itself.
+
+The installer ships only DLLs that the engine actually loads. `tools/stage_engine.ps1` finds them by following the engine's import tables. Every DLL is traced to the vcpkg port that built it, and the build fails if any port has no licence file or is missing from this document.
 
 ## LGPL components (dynamically linked, replaceable)
 
@@ -20,8 +29,8 @@ FFmpeg is built without the `gpl`, `version3` and `nonfree` options, so no GPL o
 What HashVault does to meet the LGPL:
 
 - **Dynamic linking only.** The libraries are separate DLLs and are not statically linked. A user can replace them with their own builds of a compatible version.
-- **Unmodified source.** HashVault builds the libraries from unmodified upstream source using vcpkg (port versions are pinned in `engine/vcpkg.json` and the vcpkg baseline). The installer will include a written offer of that source and the build recipe.
-- **Licence texts.** The LGPL-2.1, LGPL-3.0 and GPL-3.0 texts are shipped with the installer (Phase 7).
+- **Unmodified source.** HashVault builds the libraries from unmodified upstream source using vcpkg. Port versions are pinned in `engine/vcpkg.json` and the vcpkg baseline. *Before public release, a written offer of that source and the build recipe must be added to the installer, with a real contact address. It is not included yet, because the distributor's contact details are not known.*
+- **Licence texts.** The LGPL-2.1, LGPL-3.0 and GPL-3.0 texts are installed under `resources\licenses\native\` (`ffmpeg.txt`, `libheif.txt`, `libde265.txt`).
 - **EULA compatibility.** The HashVault licence terms must allow modification of these libraries, and reverse engineering of HashVault for debugging such modifications, as LGPL-3.0 §4 and LGPL-2.1 §6 require. *This needs to be checked when the EULA is written.*
 
 ## NVIDIA CUDA runtime (in hashvault_cuda.dll)
@@ -30,7 +39,7 @@ What HashVault does to meet the LGPL:
 |---|---|---|---|
 | CUDA Runtime (cudart, hybrid) | 13.5 | NVIDIA CUDA Toolkit EULA (redistributable runtime library, Attachment A) | linked into `hashvault_cuda.dll` |
 
-`hashvault_cuda.dll` is optional: the CPU-only build does not contain it. The CUDA runtime is linked into it, as CUDA 13.2+ does on Windows. The NVIDIA driver (`nvcuda.dll`, plus `nvcuvid.dll` for NVDEC) belongs to the user's driver installation and is not shipped. FFmpeg's NVDEC support uses the MIT-licensed `nv-codec-headers` and loads the driver at run time. The installer must include the CUDA EULA's required notice (Phase 7).
+`hashvault_cuda.dll` is optional: the CPU-only build does not contain it. The CUDA runtime is linked into it, as CUDA 13.2+ does on Windows. The NVIDIA driver (`nvcuda.dll`, plus `nvcuvid.dll` for NVDEC) belongs to the user's driver installation and is not shipped. FFmpeg's NVDEC support uses the MIT-licensed `nv-codec-headers` and loads the driver at run time. The CUDA Toolkit EULA is installed as `resources\licenses\native\nvidia-cuda-runtime.txt`.
 
 ## Permissive components
 
@@ -64,5 +73,21 @@ What HashVault does to meet the LGPL:
 | spdlog and fmt | 1.17.0 / 12.2.1 | MIT |
 | nlohmann/json | 3.12.0 | MIT |
 | CLI11 | 2.7.2 | BSD-3-Clause |
+
+**Header-only and statically linked:** nlohmann/json, CLI11 and crc32c (above), plus nv-codec-headers 13.1 (MIT): FFmpeg's NVDEC interface, which loads the NVIDIA driver at run time.
+
+**Visual C++ runtime:** `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` ship next to the engine, so it runs on PCs without the Visual C++ Redistributable. They are redistributable files of Microsoft Visual Studio, under its licence terms.
+
+## App window and Electron
+
+| Component | Version | Licence |
+|---|---|---|
+| Electron (with Chromium, Node.js and Chromium's FFmpeg) | 45.6.2 | MIT; Chromium components under their own licences (`LICENSES.chromium.html`) |
+| React, React DOM, scheduler | 19.3.1 / 0.28.0 | MIT |
+| Zod | 4.6.7 | MIT |
+| Zustand | 5.1.0 | MIT |
+| qrcode-generator | 2.0.4 | MIT |
+| IBM Plex Sans, JetBrains Mono, Noto Sans, Noto Sans Devanagari (Fontsource) | 5.3.x | SIL Open Font License 1.1 |
+| Material Symbols (icons) | 0.50.0 | Apache-2.0 |
 
 **Test-only (not shipped):** GoogleTest 1.18.0 (BSD-3-Clause) and Google Benchmark 1.10.0 (Apache-2.0); Pillow and pillow-heif, used to generate test fixtures.

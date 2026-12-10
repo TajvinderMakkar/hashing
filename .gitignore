@@ -23,3 +23,6 @@
 .vscode/
 *.user
 /.claude/
+
+# Packaging staging
+/build/

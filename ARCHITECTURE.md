@@ -1,6 +1,6 @@
 # HashVault — Architecture & Plan (Phase 0)
 
-Status: **Phases 0–6 complete** (engine, Electron app, image hashing, video hashing, optional CUDA backend, performance; numbers in [BENCHMARKS.md](BENCHMARKS.md)). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
+Status: **Phases 0–7 complete** (engine, Electron app, image hashing, video hashing, optional CUDA backend, performance, packaging). Start with [README.md](README.md); performance numbers are in [BENCHMARKS.md](BENCHMARKS.md). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
 
 This document covers what is in the project folder, the full UI inventory, every place dummy data must be replaced, the toolchain, the architecture, the CPU/CUDA compute-backend design, and the phased plan. Decisions I made with sensible defaults are marked **[Decision]**. Questions that need an answer are in §14.
 
@@ -436,7 +436,7 @@ A 0-byte file is hashed normally by the libraries; there are no hardcoded empty-
 
 ## 11. Packaging
 
-electron-builder → NSIS x64 installer. `resources/engine/` holds `hashvault_engine.exe`, `hashvault_cuda.dll`, `cudart64_13.dll`, FFmpeg DLLs (`avcodec`, `avformat`, `avutil`, `swscale`, `swresample`), libheif/libde265, dav1d, TBB, and the self-test sample media. The installer is identical for GPU and non-GPU machines. Placeholders: `win.signtoolOptions` / Azure Trusted Signing config (commented, with instructions), `publish` provider for electron-updater (commented, off by default). `build.ps1` runs vcpkg+CMake (CUDA ON), the tests, the app build and the installer, and fails on any error.
+*As built in Phase 7, see §15. `cudart64_13.dll` is not shipped (the CUDA runtime is inside `hashvault_cuda.dll`), the Visual C++ runtime is shipped, and there is no separate self-test media (the self-test generates its data).* Original plan: electron-builder → NSIS x64 installer. `resources/engine/` holds `hashvault_engine.exe`, `hashvault_cuda.dll`, `cudart64_13.dll`, FFmpeg DLLs (`avcodec`, `avformat`, `avutil`, `swscale`, `swresample`), libheif/libde265, dav1d, TBB, and the self-test sample media. The installer is identical for GPU and non-GPU machines. Placeholders: `win.signtoolOptions` / Azure Trusted Signing config (commented, with instructions), `publish` provider for electron-updater (commented, off by default). `build.ps1` runs vcpkg+CMake (CUDA ON), the tests, the app build and the installer, and fails on any error.
 
 ---
 
@@ -491,6 +491,46 @@ Each phase ends with: build, run tests, run the app, short summary to you, git c
 Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are store + UI work); PDF/DFXML reports in Phase 2; ZIP/ISO entries in Phase 1 (crypto over archive streams); PDQ in Phase 3.
 
 ## 15. Implementation notes (differences from the plan)
+
+### Phase 7: packaging and docs (2026-12-10)
+
+- **`build.ps1`** goes from source to a tested installer, and any failure stops it:
+  - checks the tools;
+  - builds the engine (preset `auto`, `cuda` or `cpu`) and runs ctest;
+  - runs `npm ci`, the type check, the unit tests, the app build and the Playwright tests;
+  - stages the engine;
+  - runs electron-builder;
+  - runs the install test;
+  - writes `SHA256SUMS.txt`.
+- **Staging (`tools/stage_engine.ps1`):** the shipped files are found by following import tables with `dumpbin`. The starting points are `hashvault_engine.exe` and the two DLLs loaded at run time, `hashvault_cuda.dll` and `heif-dav1d.dll`. Each import must resolve to:
+  - the build folder;
+  - the VC++ runtime; or
+  - Windows.
+
+  Anything else stops the build. Test libraries are never reached. NVIDIA and test DLLs are refused explicitly.
+- **Licences:** each shipped DLL is traced to its vcpkg port through `vcpkg_installed/vcpkg/info/*.list`, and the port's licence file is shipped. The build fails if THIRD_PARTY_LICENSES.md does not name the port. `engine-manifest.json` records the SHA-256 of each engine file.
+- **The VC++ runtime ships app-local** (`msvcp140`, `vcruntime140`, `vcruntime140_1`). The plan did not mention it, but without it the engine would not start on a PC without the Visual C++ Redistributable.
+- **Installer:**
+  - NSIS, per-user by default, with no administrator prompt; the folder can be changed.
+  - Desktop and Start menu shortcuts.
+  - `%LOCALAPPDATA%\HashVault` (evidence data) is kept on uninstall.
+  - Code signing and auto-update are documented but commented out in `app/electron-builder.config.cjs`. Auto-update stays off (decision 17).
+  - Icon: the title bar's `shield_lock` mark, rendered by `app/scripts/make-icon.cjs`.
+- **Electron fuses** (`app/scripts/after-pack.cjs`):
+  - turned off: RunAsNode, NODE_OPTIONS, `--inspect`, and the extra privileges for `file://`;
+  - turned on: OnlyLoadAppFromAsar, embedded asar integrity validation, and cookie encryption.
+
+  Checked by hand: a copy whose `app.asar` had one byte changed aborts at start-up.
+- **Tests of the package:**
+  - `app/scripts/smoke-packaged.mjs` drives a packaged or installed `HashVault.exe` over the Chromium debugging protocol. Playwright's Electron launcher can't do this, because the inspect fuse is off. It checks the fuses, the window, the engine, file hashes (against Node's SHA-256), JPEG/PNG/HEIC/AVIF and H.264/AV1 decoding, and the compute status.
+  - `app/scripts/test-installer.ps1` installs silently, checks the files, shortcuts, uninstall entry and engine manifest, runs the smoke test, then uninstalls and checks the cleanup.
+- **Not tested on a clean PC.** This machine runs Windows Home, which has no Windows Sandbox, and it has every developer tool installed. [docs/INSTALL_TESTING.md](docs/INSTALL_TESTING.md) has the clean-PC and GPU-PC checklists to run before a release.
+- **Still open:**
+  - TLSH (Phase 3 note);
+  - image hashes in the PDF and CSV reports;
+  - the LGPL written source offer, which needs the distributor's contact address;
+  - code signing, which needs a certificate;
+  - a EULA. It must allow the LGPL libraries to be replaced; see THIRD_PARTY_LICENSES.md.
 
 ### Phase 6: performance (2026-12-09)
 
