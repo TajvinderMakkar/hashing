@@ -1,0 +1,40 @@
+SOURCE CODE OF THE LGPL COMPONENTS IN HASHVAULT {{VERSION}}
+
+{{DEVELOPMENT_NOTICE}}HashVault {{VERSION}} includes these libraries, which are licensed under the
+GNU Lesser General Public License (LGPL). Their licence texts are in the
+"native" folder next to this file.
+
+{{LGPL_LIST}}
+1. Where to get the source
+
+The complete corresponding source code is published as
+
+    {{SOURCE_PACKAGE}}
+
+in the same place you obtained the HashVault installer, at no charge. It
+contains, for each library:
+  - the upstream source archive, exactly as published by the library's
+    authors (with its SHA-512 hash);
+  - the vcpkg port used to build it: the build script and the patches that
+    vcpkg applies to the upstream source;
+  - the build settings (vcpkg triplet, features and versions) and
+    instructions to rebuild the DLLs and replace the ones HashVault installs.
+
+2. Written offer
+
+For at least three years after you received this copy of HashVault, and for
+as long as the Distributor offers spare parts or customer support for this
+version, the Distributor will give anyone who asks a copy of that source
+package, on a medium customarily used for software interchange, for a charge
+no more than the cost of physically performing the distribution. Write to:
+
+{{NAME}}
+{{CONTACT}}
+
+Please name the HashVault version ({{VERSION}}) in your request.
+
+3. Replacing the libraries
+
+The libraries are dynamically linked DLL files in the "resources\engine"
+folder of the HashVault installation. You may replace them with your own
+builds of a compatible version; the source package explains how.

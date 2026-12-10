@@ -1,6 +1,6 @@
 # HashVault — Architecture & Plan (Phase 0)
 
-Status: **Phases 0–7 complete**, plus TLSH and image hashes in reports (engine, Electron app, image hashing, video hashing, optional CUDA backend, performance, packaging). Start with [README.md](README.md); performance numbers are in [BENCHMARKS.md](BENCHMARKS.md). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
+Status: **Phases 0–7 complete**, plus TLSH, image hashes in reports and release readiness (engine, Electron app, image hashing, video hashing, optional CUDA backend, performance, packaging). Start with [README.md](README.md); performance numbers are in [BENCHMARKS.md](BENCHMARKS.md). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
 
 This document covers what is in the project folder, the full UI inventory, every place dummy data must be replaced, the toolchain, the architecture, the CPU/CUDA compute-backend design, and the phased plan. Decisions I made with sensible defaults are marked **[Decision]**. Questions that need an answer are in §14.
 
@@ -492,6 +492,33 @@ Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are
 
 ## 15. Implementation notes (differences from the plan)
 
+### Release readiness (2026-12-10)
+
+- **Gated release build.** `build.ps1 -Release` stops before building unless all of these hold:
+  - `release.json` names the distributor: legal name, an address or email, and the governing law;
+  - a certificate is configured;
+  - timestamping is on;
+  - no tests are skipped.
+
+  During the build it requires every HashVault signature to be trusted by Windows. A build without `-Release` is a development build, and says so in its EULA, source offer and Settings → About.
+- **Signing.** `tools/sign.ps1` is the one signing path. It is configured only through `HV_SIGN_*` environment variables: a PFX, a store thumbprint (including EV tokens) or a signtool dlib (Azure Trusted Signing).
+  - The engine binaries are signed when staged, before `engine-manifest.json` records their hashes.
+  - electron-builder's custom hook (`app/scripts/sign.cjs`) signs `HashVault.exe` after the fuses are flipped, then the uninstaller, the NSIS `elevate.exe` and the installer.
+  - Third-party DLLs are not re-signed.
+  - `test-installer.ps1 -Signed` checks that every one of our binaries carries a signature from a single certificate; `-RequireTrusted` also requires status `Valid`.
+  - This was exercised end to end with a throwaway self-signed certificate (status `UnknownError`, as expected for an untrusted root). The certificate was deleted afterwards and was never committed.
+- **LGPL source.** `tools/lgpl_sources.ps1` packages the corresponding source of FFmpeg, libheif and libde265:
+  - the upstream archives, checked against the portfile SHA-512;
+  - the exact port trees from vcpkg's git history (`core.autocrlf=false`), with every file checked against `vcpkg_abi_info.txt`;
+  - the triplet, the manifest and `REBUILD.txt`.
+
+  It is published next to the installer. This also corrected an earlier claim: vcpkg does patch these libraries (12, 5 and 1 patches), so the source is not "unmodified upstream".
+- **EULA and source offer.** `legal/*.template.txt` are expanded by `tools/stage_legal.ps1`. The installer shows the EULA on its licence page.
+  - EULA section 4 grants the LGPL rights (replacing the libraries, and reverse engineering to debug such changes) and exempts them from the reverse-engineering restriction.
+  - The text is ASCII, for NSIS. It needs legal review, and its licence-grant terms are a business choice for the distributor (docs/RELEASING.md).
+- **App.** `app.info` returns the release info. Settings → About shows the distributor (or "Development build, not for distribution") and opens the EULA, the third-party notices and the source offer through `shell.openLicense`, which accepts only those three names.
+- **Still needed from the distributor:** `release.json` (name, contact, governing law), a code-signing certificate, and legal review of the EULA. Until then only development builds can be made.
+
 ### After Phase 7: TLSH and image hashes in reports (2026-12-10)
 
 - **TLSH** is vendored from trendmicro/tlsh at commit `ebdec8fde93a` (the BSD option of its Apache-2.0 OR BSD-3-Clause licence), since there is no vcpkg port. Build: 128 buckets, 1-byte checksum, no threads. That gives the standard `T1` + 70 hex digest.
@@ -562,9 +589,7 @@ Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are
   - `app/scripts/test-installer.ps1` installs silently, checks the files, shortcuts, uninstall entry and engine manifest, runs the smoke test, then uninstalls and checks the cleanup.
 - **Not tested on a clean PC.** This machine runs Windows Home, which has no Windows Sandbox, and it has every developer tool installed. [docs/INSTALL_TESTING.md](docs/INSTALL_TESTING.md) has the clean-PC and GPU-PC checklists to run before a release.
 - **Still open:**
-  - the LGPL written source offer, which needs the distributor's contact address;
-  - code signing, which needs a certificate;
-  - a EULA. It must allow the LGPL libraries to be replaced; see THIRD_PARTY_LICENSES.md.
+  - **Resolved in "Release readiness":** the LGPL source offer, code signing and the EULA (see that section).
 
 ### Phase 6: performance (2026-12-09)
 

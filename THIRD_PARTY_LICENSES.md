@@ -12,6 +12,8 @@ The installer puts every notice under `<install folder>\resources\licenses\`:
 | `native\nvidia-cuda-runtime.txt` | The CUDA Toolkit EULA (GPU build only) |
 | `npm\*.txt` | Licences of the npm packages bundled into the app window (see "App window and Electron" below) |
 | `THIRD_PARTY_LICENSES.md` | This file |
+| `EULA.txt` | HashVault's own licence terms, generated from `legal/EULA.template.txt` and `release.json` |
+| `SOURCE_OFFER.txt` | Where to get the LGPL source code, and the written offer |
 
 Electron's licence (`LICENSE.electron.txt`) and Chromium's notices (`LICENSES.chromium.html`) sit in the install folder itself.
 
@@ -30,9 +32,13 @@ FFmpeg is built without the `gpl`, `version3` and `nonfree` options, so no GPL o
 What HashVault does to meet the LGPL:
 
 - **Dynamic linking only.** The libraries are separate DLLs and are not statically linked. A user can replace them with their own builds of a compatible version.
-- **Unmodified source.** HashVault builds the libraries from unmodified upstream source using vcpkg. Port versions are pinned in `engine/vcpkg.json` and the vcpkg baseline. *Before public release, a written offer of that source and the build recipe must be added to the installer, with a real contact address. It is not included yet, because the distributor's contact details are not known.*
+- **Source code.** vcpkg builds the libraries from upstream release archives. It applies its port patches: 12 for FFmpeg, 5 for libheif and 1 for libde265. These are mostly build fixes; one FFmpeg patch adds `av_stream_get_first_dts`, which HashVault does not use.
+  - Port versions are pinned in `engine/vcpkg.json` and the vcpkg baseline.
+  - Every build writes `HashVault-<version>-LGPL-sources.zip` with `tools/lgpl_sources.ps1`. It holds the upstream archives (checked against the portfiles' SHA-512), the exact ports with their patches (checked against vcpkg's build record), and rebuild instructions.
+  - It is published next to the installer (LGPL-2.1 §6(d), LGPL-3.0 §4(d)).
+  - `SOURCE_OFFER.txt` adds a written offer, valid for three years, using the distributor's contact from `release.json`. See [docs/RELEASING.md](docs/RELEASING.md).
 - **Licence texts.** The LGPL-2.1, LGPL-3.0 and GPL-3.0 texts are installed under `resources\licenses\native\` (`ffmpeg.txt`, `libheif.txt`, `libde265.txt`).
-- **EULA compatibility.** The HashVault licence terms must allow modification of these libraries, and reverse engineering of HashVault for debugging such modifications, as LGPL-3.0 §4 and LGPL-2.1 §6 require. *This needs to be checked when the EULA is written.*
+- **EULA compatibility.** LGPL-3.0 §4 and LGPL-2.1 §6 require that users may modify these libraries, and reverse engineer HashVault to debug such modifications. EULA section 4 grants this explicitly and exempts it from the reverse-engineering restriction in section 3(c).
 
 ## NVIDIA CUDA runtime (in hashvault_cuda.dll)
 

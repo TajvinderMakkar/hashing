@@ -6,10 +6,16 @@
 
   This runs on the build machine, which already has developer tools. It does
   not replace the clean-machine checklist in docs/INSTALL_TESTING.md.
+
+  -Signed checks that the installer, HashVault.exe, the uninstaller and the engine
+  binaries carry Authenticode signatures from one certificate; -RequireTrusted also
+  requires Windows to trust it (status Valid), as a release must.
 #>
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)] [string] $Installer
+  [Parameter(Mandatory)] [string] $Installer,
+  [switch] $Signed,
+  [switch] $RequireTrusted
 )
 $ErrorActionPreference = 'Stop'
 $Installer = (Resolve-Path $Installer).Path
@@ -34,10 +40,26 @@ $exe = Join-Path $target 'HashVault.exe'
 Test-Step 'HashVault.exe installed' (Test-Path $exe)
 Test-Step 'engine installed under resources\engine' (Test-Path (Join-Path $target 'resources\engine\hashvault_engine.exe'))
 Test-Step 'licence notices installed' ((Get-ChildItem (Join-Path $target 'resources\licenses') -Recurse -File -ErrorAction SilentlyContinue).Count -gt 30)
+foreach ($f in 'licenses\EULA.txt', 'licenses\SOURCE_OFFER.txt', 'release-info.json') {
+  Test-Step "$f installed" (Test-Path (Join-Path $target "resources\$f"))
+}
 Test-Step 'Start menu shortcut created' (Test-Path $startMenu)
 Test-Step 'desktop shortcut created' (Test-Path $desktop)
 $entry = Get-UninstallEntry
 Test-Step 'uninstall entry registered (current user)' ($null -ne $entry)
+
+# Signatures on HashVault's own binaries.
+$own = @($Installer, $exe, (Join-Path $target 'resources\engine\hashvault_engine.exe'), (Join-Path $target 'resources\engine\hashvault_cuda.dll')) +
+  @(Get-ChildItem $target -Filter 'Uninstall*.exe' -File -ErrorAction SilentlyContinue | ForEach-Object FullName) | Where-Object { Test-Path $_ }
+$sigs = $own | ForEach-Object { [pscustomobject]@{ File = (Split-Path -Leaf $_); Sig = Get-AuthenticodeSignature -LiteralPath $_ } }
+if ($Signed) {
+  $thumbs = @($sigs | ForEach-Object { if ($_.Sig.SignerCertificate) { $_.Sig.SignerCertificate.Thumbprint } else { 'none' } } | Select-Object -Unique)
+  foreach ($s in $sigs) { Test-Step "$($s.File) is signed ($($s.Sig.Status))" ($null -ne $s.Sig.SignerCertificate) }
+  Test-Step "all signed by one certificate ($($thumbs -join ', '))" ($thumbs.Count -eq 1 -and $thumbs[0] -ne 'none')
+  if ($RequireTrusted) { foreach ($s in $sigs) { Test-Step "$($s.File) signature trusted by Windows" ($s.Sig.Status -eq 'Valid') } }
+} else {
+  Write-Host ("UNSIGNED: {0}" -f (($sigs | Where-Object { -not $_.Sig.SignerCertificate } | ForEach-Object File) -join ', '))
+}
 
 # Every installed engine file must match the manifest written when it was staged.
 $manifest = Get-Content (Join-Path $target 'resources\engine-manifest.json') -Raw | ConvertFrom-Json

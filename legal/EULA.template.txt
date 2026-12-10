@@ -1,0 +1,103 @@
+HASHVAULT END-USER LICENCE AGREEMENT
+Version {{VERSION}}
+
+{{DEVELOPMENT_NOTICE}}This agreement is between you (the person or organisation installing or using
+HashVault) and {{NAME}} ("the Distributor"). By installing or using HashVault
+you agree to these terms. If you do not agree, do not install or use it.
+
+1. WHAT THIS AGREEMENT COVERS
+
+"HashVault" means the HashVault application, its hashing engine, its
+documentation and any updates the Distributor provides, except the open-source
+components described in section 4, which are covered by their own licences.
+
+2. YOUR LICENCE
+
+The Distributor grants you a non-exclusive, non-transferable licence to install
+and use HashVault on computers that you own or control, for any lawful purpose,
+including professional, forensic and commercial work.
+
+You may make copies of HashVault for backup and archival purposes, and copies
+of the installer for installing HashVault within your organisation.
+
+3. RESTRICTIONS
+
+Except as allowed by section 4 or by law that cannot be excluded by contract,
+you may not:
+  (a) sell, rent, lease, sublicense or distribute HashVault to anyone outside
+      your organisation;
+  (b) remove or alter any copyright, licence or attribution notice;
+  (c) decompile, disassemble or reverse engineer HashVault.
+
+4. OPEN-SOURCE COMPONENTS
+
+HashVault contains open-source components. Each is licensed to you under its
+own licence, not under this agreement, and nothing in this agreement limits the
+rights those licences give you. The list of components and their licence texts
+are installed in the "resources\licenses" folder of the HashVault installation
+(THIRD_PARTY_LICENSES.md and the "native" and "npm" folders).
+
+Some components are under the GNU Lesser General Public License (LGPL):
+{{LGPL_LIST}}
+For these components:
+  (a) They are separate, dynamically linked libraries (DLL files). You may
+      modify them and replace them with your own builds of a compatible
+      version.
+  (b) You may modify HashVault's use of these libraries, and you may reverse
+      engineer HashVault to the extent needed to debug such modifications.
+      Section 3(c) does not apply to this.
+  (c) How to obtain their complete source code is described in
+      "resources\licenses\SOURCE_OFFER.txt".
+
+5. YOUR DATA
+
+HashVault runs entirely on your computer. It makes no network connections and
+sends no data, usage statistics or crash reports to the Distributor or to
+anyone else. Your files, results, cases and audit log stay on your computer
+until you choose to export or share them.
+
+6. RESULTS
+
+A matching cryptographic hash (such as SHA-256) is strong evidence that two
+files are identical. Similarity measures (perceptual image hashes, video
+fingerprints and TLSH) show only that files are alike, not that they are the
+same. MD5 and SHA-1 are not collision resistant and are offered for
+compatibility only.
+
+You are responsible for choosing suitable methods for your purpose, for
+validating HashVault within your own procedures where those procedures require
+it, and for how you rely on its results.
+
+7. NO WARRANTY
+
+HashVault is provided "as is". To the fullest extent permitted by law, the
+Distributor gives no warranty of any kind, express or implied, including any
+warranty of merchantability, fitness for a particular purpose, accuracy or
+non-infringement.
+
+8. LIMITATION OF LIABILITY
+
+To the fullest extent permitted by law, the Distributor is not liable for any
+indirect, incidental, special or consequential loss, or for any loss of data,
+profit, revenue or business, arising from the use of or inability to use
+HashVault, even if advised of the possibility of such loss. Nothing in this
+agreement excludes or limits liability that cannot be excluded or limited by
+law.
+
+9. TERMINATION
+
+This licence ends automatically if you break any of its terms. When it ends you
+must stop using HashVault and delete your copies. Sections 4 to 8 and 10
+continue to apply after it ends. Your rights under the open-source licences
+described in section 4 are not affected.
+
+10. GOVERNING LAW
+
+This agreement is governed by {{LAW}}.
+
+11. CONTACT
+
+{{NAME}}
+{{CONTACT}}
+
+Copyright (c) {{YEAR}} {{NAME}}. All rights reserved, except as stated above.

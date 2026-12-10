@@ -178,6 +178,7 @@ export const nativeOps = {
   'clipboard.write': z.object({ text: text(16 * 1024 * 1024) }).strict(),
   'shell.showItem': z.object({ path: pathStr }).strict(),
   'shell.openLogs': empty,
+  'shell.openLicense': z.object({ doc: z.enum(['eula', 'thirdParty', 'sourceOffer']) }).strict(),
   'app.info': empty,
   'engine.restart': empty,
 } as const;

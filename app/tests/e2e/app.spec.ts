@@ -324,6 +324,15 @@ test('cases, batch jobs, reports, audit log and settings', async () => {
   await page.getByLabel('Name', { exact: true }).fill('Insp. R. Verma');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Insp. R. Verma').first()).toBeVisible();
+  // About: release status from build\stage\release-info.json (a development build here,
+  // with no release.json), and the licence documents.
+  const info: any = await page.evaluate(() => (window as any).hashvault.native('app.info', {}));
+  expect(info.ok).toBe(true);
+  if (info.value.release.distributor) await expect(page.getByText(info.value.release.distributor.name)).toBeVisible();
+  else await expect(page.getByText('Development build, not for distribution')).toBeVisible();
+  for (const name of ['Licence terms', 'Third-party notices', 'LGPL source code']) await expect(page.getByRole('button', { name })).toBeVisible();
+  const bad: any = await page.evaluate(() => (window as any).hashvault.native('shell.openLicense', { doc: '..\\..\\x' }));
+  expect(bad.ok).toBe(false); // only the three named documents can be opened
   await shot('15-settings');
 });
 

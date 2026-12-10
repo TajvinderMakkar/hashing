@@ -16,6 +16,7 @@ interface AppInfo {
   node: string;
   dataDir: string;
   appLog: string;
+  release: { development: boolean; distributor: { name: string; contact: string } | null; sourcePackage: string | null };
 }
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -66,6 +67,13 @@ export function Settings() {
       const r = await call<{ removed: number }>('cache.clear');
       toast('success', t('settings.cacheCleared', 'Removed {n} cache entries', { n: formatNumber(r.removed, loc) }));
       setStats(await call<Stats>('db.stats', { sinceUtc: 0 }));
+    } catch (e) {
+      toast('error', errorMessage(e));
+    }
+  };
+  const openLicense = async (doc: 'eula' | 'thirdParty' | 'sourceOffer') => {
+    try {
+      await native('shell.openLicense', { doc });
     } catch (e) {
       toast('error', errorMessage(e));
     }
@@ -136,10 +144,18 @@ export function Settings() {
             {info?.libraries.map((l) => <Row key={l.name} label={l.name}>{l.version}</Row>)}
             <Row label="Electron / Chromium / Node">{app ? `${app.electron} / ${app.chrome} / ${app.node}` : '—'}</Row>
             <Row label={t('settings.network', 'Network')}>{t('settings.networkText', 'None. HashVault makes no network connections; the window blocks all outgoing requests.')}</Row>
+            <Row label={t('settings.distributor', 'Distributor')}>
+              {app?.release.distributor
+                ? <>{app.release.distributor.name}<br /><span className="whitespace-pre-line">{app.release.distributor.contact}</span></>
+                : t('settings.devBuild', 'Development build, not for distribution')}
+            </Row>
             <Row label={t('settings.logs', 'Log files')}>{app?.appLog ?? '—'}{info?.logFile ? <><br />{info.logFile}</> : null}</Row>
           </dl>
           <div className="flex flex-wrap gap-sm">
             <Button icon="description" onClick={() => void native('shell.openLogs')}>{t('engine.openLogs', 'Open log folder')}</Button>
+            <Button icon="gavel" onClick={() => void openLicense('eula')}>{t('settings.eula', 'Licence terms')}</Button>
+            <Button icon="article" onClick={() => void openLicense('thirdParty')}>{t('settings.thirdParty', 'Third-party notices')}</Button>
+            <Button icon="code" onClick={() => void openLicense('sourceOffer')}>{t('settings.sourceOffer', 'LGPL source code')}</Button>
             <Button icon="restart_alt" kind="danger" onClick={() => void native('engine.restart')}>{t('engine.restart', 'Restart engine')}</Button>
           </div>
         </Card>

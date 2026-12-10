@@ -180,6 +180,14 @@ foreach ($d in $pkgDirs) {
 # Electron and Chromium notices are added by electron-builder (LICENSE.electron.txt, LICENSES.chromium.html).
 Copy-Item (Join-Path $Root 'THIRD_PARTY_LICENSES.md') $licOut
 
+# ---- signing ----------------------------------------------------------------
+# HashVault's own binaries are signed here, before the manifest records their hashes
+# (third-party DLLs keep their publishers' signatures, if any). With no certificate
+# configured, sign.ps1 reports UNSIGNED and changes nothing.
+$own = @('hashvault_engine.exe', 'hashvault_cuda.dll') | ForEach-Object { Join-Path $engineOut $_ } | Where-Object { Test-Path $_ }
+& (Join-Path $Root 'tools\sign.ps1') -Path $own
+if ($LASTEXITCODE -ne 0) { throw 'Signing the engine failed.' }
+
 # ---- manifest ---------------------------------------------------------------
 $entries = foreach ($f in Get-ChildItem $engineOut -File | Sort-Object Name) {
   [ordered]@{ name = $f.Name; size = $f.Length; sha256 = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower() }

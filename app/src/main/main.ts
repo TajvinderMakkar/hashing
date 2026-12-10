@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -38,6 +38,24 @@ function enginePath(): string {
   }
   return resolve(__dirname, '..', '..', '..', 'engine', 'build', 'cpu', 'Release', 'hashvault_engine.exe');
 }
+
+// Installed: resources\ (licences, release-info.json). Development: build\stage, written by build.ps1.
+function resourcesDir(): string {
+  return app.isPackaged ? process.resourcesPath : resolve(__dirname, '..', '..', '..', 'build', 'stage');
+}
+
+interface ReleaseInfo { development: boolean; distributor: { name: string; contact: string } | null; sourcePackage: string | null }
+function releaseInfo(): ReleaseInfo {
+  try {
+    const j = JSON.parse(readFileSync(join(resourcesDir(), 'release-info.json'), 'utf8'));
+    return { development: j.development !== false, distributor: j.distributor ?? null, sourcePackage: j.sourcePackage ?? null };
+  } catch {
+    // Not staged (running from a source checkout without build.ps1).
+    return { development: true, distributor: null, sourcePackage: null };
+  }
+}
+
+const LICENSE_FILES = { eula: 'EULA.txt', thirdParty: 'THIRD_PARTY_LICENSES.md', sourceOffer: 'SOURCE_OFFER.txt' } as const;
 
 // Same folder the engine uses by default (%LOCALAPPDATA%\HashVault); HV_DATA_DIR isolates test runs.
 const dataDir = process.env.HV_DATA_DIR || join(process.env.LOCALAPPDATA || join(app.getPath('home'), 'AppData', 'Local'), 'HashVault');
@@ -203,9 +221,17 @@ async function handleNative(op: NativeOp, params: any): Promise<unknown> {
       if (err) throw new Error(err);
       return true;
     }
+    case 'shell.openLicense': {
+      const file = join(resourcesDir(), 'licenses', LICENSE_FILES[params.doc as keyof typeof LICENSE_FILES]);
+      if (!existsSync(file)) throw new Error('The licence files are installed with HashVault; this copy was not built with build.ps1.');
+      const err = await shell.openPath(file);
+      if (err) throw new Error(err);
+      return true;
+    }
     case 'app.info':
       return {
         version: app.getVersion(),
+        release: releaseInfo(),
         electron: process.versions.electron,
         chrome: process.versions.chrome,
         node: process.versions.node,

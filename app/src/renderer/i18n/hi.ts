@@ -846,4 +846,9 @@ export const hi: Record<string, string> = {
   'new.tlshNone': '— TLSH को कम से कम 50 विविध बाइट चाहिए।',
   'new.similarity': 'समानता हैश',
   'verify.fuzzy': 'समानता (TLSH)',
+  'settings.distributor': 'वितरक',
+  'settings.devBuild': 'डेवलपमेंट बिल्ड, वितरण के लिए नहीं',
+  'settings.eula': 'लाइसेंस शर्तें',
+  'settings.thirdParty': 'तृतीय-पक्ष सूचनाएँ',
+  'settings.sourceOffer': 'LGPL स्रोत कोड',
 };

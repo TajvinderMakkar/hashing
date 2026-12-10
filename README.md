@@ -60,6 +60,13 @@ An NVIDIA GPU is optional. Without one, everything runs on the CPU with identica
 **Interface**
 - English and Hindi, light and dark themes, adjustable text size.
 
+Licensing and release:
+- The installer shows HashVault's licence terms and installs them, the third-party notices and
+  the LGPL source offer. Settings → About opens them.
+- Each build writes the LGPL source package next to the installer.
+- `build.ps1 -Release` signs every HashVault binary and refuses to build without the
+  distributor's details. See [docs/RELEASING.md](docs/RELEASING.md).
+
 Not included:
 - ssdeep (GPL; TLSH is used instead);
 - a FIPS-validated mode.
@@ -183,6 +190,7 @@ npm run e2e
 | [BENCHMARKS.md](BENCHMARKS.md) | Measured performance and where each kind of work runs |
 | [GPU_TESTING.md](GPU_TESTING.md) | Testing the CUDA backend on an NVIDIA PC |
 | [docs/INSTALL_TESTING.md](docs/INSTALL_TESTING.md) | Installer checklists for a clean PC and a GPU PC |
+| [docs/RELEASING.md](docs/RELEASING.md) | release.json, code signing, the LGPL source package, release checklist |
 | [docs/IMAGE_HASHING.md](docs/IMAGE_HASHING.md) | Image hashes: definitions, thresholds, robustness |
 | [docs/VIDEO_HASHING.md](docs/VIDEO_HASHING.md) | Video sampling, fingerprints, matching |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Open-source components and their licences |
