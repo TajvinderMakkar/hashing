@@ -7,6 +7,7 @@
 #include <unordered_set>
 
 #include "hashvault/error.h"
+#include "hashvault/fuzzy.h"
 #include "hashvault/file_hash.h"
 #include "hashvault/image_analysis.h"
 #include "hashvault/video_analysis.h"
@@ -228,10 +229,13 @@ void JobManager::validate(const std::string& kind, const json& p, bool has_key) 
   } else if (kind == "verify_expected") {
     req_string(p, "path");
     const std::string hex = normalize_hex(req_string(p, "expected"));
+    if (hex.size() == 72 && hex.rfind("t1", 0) == 0 && from_hex(hex.substr(2)))
+      require_exact_algorithm(Algo::TLSH);  // a pasted TLSH value: explain instead of "not hexadecimal"
     if (!from_hex(hex)) throw Error(ErrorCode::InvalidArgument, "The expected hash must be hexadecimal (0-9, a-f).");
     if (p.contains("algorithm") && p["algorithm"].is_string()) {
       const auto a = parse_algo(p["algorithm"].get<std::string>());
       if (!a) throw Error(ErrorCode::InvalidArgument, "Unknown algorithm.");
+      require_exact_algorithm(*a);
       if (static_cast<size_t>(algo_info(*a).bits / 4) != hex.size())
         throw Error(ErrorCode::InvalidArgument, "The expected hash has " + std::to_string(hex.size()) +
                                                     " hex digits, but " + std::string(algo_info(*a).name) + " has " +
@@ -243,8 +247,11 @@ void JobManager::validate(const std::string& kind, const json& p, bool has_key) 
     }
   } else if (kind == "verify_manifest") {
     req_string(p, "manifest");
-    if (p.contains("algorithm") && p["algorithm"].is_string() && !parse_algo(p["algorithm"].get<std::string>()))
-      throw Error(ErrorCode::InvalidArgument, "Unknown algorithm.");
+    if (p.contains("algorithm") && p["algorithm"].is_string()) {
+      const auto a = parse_algo(p["algorithm"].get<std::string>());
+      if (!a) throw Error(ErrorCode::InvalidArgument, "Unknown algorithm.");
+      require_exact_algorithm(*a);
+    }
   } else if (kind == "compare") {
     req_string(p, "a");
     req_string(p, "b");
@@ -1254,8 +1261,14 @@ void JobManager::run(Active& j) {
       const auto a = path_from_utf8(p["a"].get<std::string>());
       const auto b = path_from_utf8(p["b"].get<std::string>());
       const auto algos = parse_algos(p.value("algorithms", json::array({"sha256"})));
-      const HashRequest req{algos, j.hmac_key, 0};
       const bool dir_a = is_folder(a), dir_b = is_folder(b);
+      // Two files: TLSH is computed in the same read to say how alike they are. It is
+      // listed among the digests only when the user asked for it.
+      const bool fuzzy = !dir_a && p.value("fuzzyCompare", true);
+      const bool tlsh_asked = std::find(algos.begin(), algos.end(), Algo::TLSH) != algos.end();
+      std::vector<Algo> read_algos = algos;
+      if (fuzzy && !tlsh_asked) read_algos.push_back(Algo::TLSH);
+      const HashRequest req{read_algos, j.hmac_key, 0};
       if (dir_a != dir_b) throw Error(ErrorCode::InvalidArgument, "Compare two files or two folders, not a file with a folder.");
       set_phase("hashing");
       if (!dir_a) {
@@ -1282,6 +1295,33 @@ void JobManager::run(Active& j) {
         tb.join();
         if (ea) std::rethrow_exception(ea);
         if (eb) std::rethrow_exception(eb);
+        json fuzzy_json;
+        if (fuzzy) {
+          const auto take = [&](DigestList& d) {
+            std::string v;
+            for (auto it = d.begin(); it != d.end(); ++it)
+              if (it->first == Algo::TLSH) {
+                v = it->second;
+                if (!tlsh_asked) d.erase(it);
+                break;
+              }
+            return v;
+          };
+          const std::string tl_a = take(ra.digests), tl_b = take(rb.digests);
+          fuzzy_json = {{"algorithm", "tlsh"},
+                        {"a", tl_a.empty() ? json() : json(display_digest(Algo::TLSH, tl_a))},
+                        {"b", tl_b.empty() ? json() : json(display_digest(Algo::TLSH, tl_b))}};
+          if (const auto d = tlsh_distance(tl_a, tl_b, true)) {
+            const auto v = tlsh_verdict(*d);
+            fuzzy_json["distance"] = *d;
+            fuzzy_json["distanceIgnoringLength"] = *tlsh_distance(tl_a, tl_b, false);
+            fuzzy_json["verdict"] = v.key;
+            if (std::string_view(v.key) != "not_similar") fuzzy_json["falsePositivePercent"] = v.false_positive_percent;
+          } else {
+            fuzzy_json["note"] = "TLSH needs at least 50 bytes with enough variety; at least one file is too small or "
+                                 "too uniform to compare this way.";
+          }
+        }
         const bool identical = ra.digests == rb.digests && ra.id.size == rb.id.size;
         ItemRow it;
         it.kind = "compare_pair";
@@ -1293,6 +1333,7 @@ void JobManager::run(Active& j) {
         json detail = {{"a", {{"path", path_to_utf8(ra.id.path)}, {"size", ra.id.size}, {"digests", digests_json(ra.digests)}}},
                        {"b", {{"path", path_to_utf8(rb.id.path)}, {"size", rb.id.size}, {"digests", digests_json(rb.digests)}}},
                        {"identical", identical}};
+        if (fuzzy) detail["fuzzy"] = std::move(fuzzy_json);
         if (p.value("imageCompare", true) && looks_like_image(ra.id.path) && looks_like_image(rb.id.path)) {
           set_phase("analyzing");
           try {

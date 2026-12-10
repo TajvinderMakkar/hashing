@@ -4,7 +4,7 @@ export interface Algorithm {
   key: string;
   name: string;
   bits: number;
-  family: 'cryptographic' | 'checksum' | 'keyed';
+  family: 'cryptographic' | 'checksum' | 'keyed' | 'fuzzy';
   fipsApproved: boolean;
   legacy: boolean;
   keyed: boolean;
@@ -432,6 +432,19 @@ export interface VideoFrames {
 export interface TimelineCompare extends Timeline {
   a: VideoMember | { path: string; video: VideoDetail };
   b: VideoMember | { path: string; video: VideoDetail };
+}
+
+// ---- TLSH similarity (engine/core/src/fuzzy.cpp), in a two-file compare's detail.fuzzy ----
+export type TlshVerdict = 'very_similar' | 'similar' | 'weakly_similar' | 'not_similar';
+export interface FuzzyCompare {
+  algorithm: 'tlsh';
+  a: string | null; // "T1" + hex; null when the file is too small or uniform for TLSH
+  b: string | null;
+  distance?: number; // 0 = near identical; absent when either digest is missing
+  distanceIgnoringLength?: number;
+  verdict?: TlshVerdict;
+  falsePositivePercent?: number; // the CTC 2013 paper's rate for this tier; absent for not_similar
+  note?: string;
 }
 
 export interface ManifestInfo {

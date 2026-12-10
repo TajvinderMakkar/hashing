@@ -3,6 +3,7 @@ import { call, errorMessage, native, pathForFile } from '../api/client';
 import type { Item, Job, ManifestInfo, Probe } from '../api/types';
 import { PageHeader } from '../components/Shell';
 import { ImageComparePanel } from '../components/image';
+import { fuzzySummary, tlshVerdictMeta } from '../components/fuzzy';
 import { VideoComparePanel } from '../components/video';
 import {
   Alert, BO, Badge, Button, FV, HashText, INPUT, Icon, ProgressBar, SUBTLE, SURF, StatusBadge, T1, T2, TBODY, TH, THEAD, statusMeta,
@@ -244,6 +245,15 @@ function CompareTab() {
                     {item.detail.byteDiff.sizeA !== item.detail.byteDiff.sizeB && <div>{t('job.sizesDiffer', 'Sizes differ: A is {a} bytes, B is {b} bytes.', { a: formatNumber(item.detail.byteDiff.sizeA, loc), b: formatNumber(item.detail.byteDiff.sizeB, loc) })}</div>}
                   </td>
                   <td className="px-md py-sm"><Badge tone="info" icon="info">{t('verify.rangesFound', '{n} changed regions', { n: item.detail.byteDiff.ranges.length })}</Badge></td>
+                </tr>
+              )}
+              {item.detail?.fuzzy && (
+                <tr data-testid="fuzzy-row">
+                  <td className="px-md py-sm font-label text-label-md">{t('verify.fuzzy', 'Similarity (TLSH)')}</td>
+                  <td className="px-md py-sm font-body text-label-md">{fuzzySummary(t, item.detail.fuzzy)}</td>
+                  <td className="px-md py-sm">{item.detail.fuzzy.verdict
+                    ? <Badge tone={tlshVerdictMeta(t, item.detail.fuzzy.verdict).tone}>{tlshVerdictMeta(t, item.detail.fuzzy.verdict).label}</Badge>
+                    : <Badge tone="neutral">{t('fuzzy.na', 'Not available')}</Badge>}</td>
                 </tr>
               )}
             </tbody>

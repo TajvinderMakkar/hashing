@@ -135,6 +135,10 @@ foreach ($p in $ports) {
   Copy-Item $c (Join-Path $vcpkgLic "$p.txt")
 }
 Copy-Item (Join-Path $Root 'engine\third_party\pdq\LICENSE') (Join-Path $vcpkgLic 'pdq.txt')
+# TLSH: the licence choice (BSD option used) followed by the upstream NOTICE.
+$tlsh = Join-Path $Root 'engine\third_party\tlsh'
+[IO.File]::WriteAllText((Join-Path $vcpkgLic 'tlsh.txt'),
+  [IO.File]::ReadAllText((Join-Path $tlsh 'LICENSE')) + "`r`n`r`n" + [IO.File]::ReadAllText((Join-Path $tlsh 'NOTICE.txt')))
 if ($ship.Contains('hashvault_cuda.dll')) {
   $cudaRoot = $env:CUDA_PATH
   if (-not $cudaRoot) { $cudaRoot = [Environment]::GetEnvironmentVariable('CUDA_PATH', 'Machine') }

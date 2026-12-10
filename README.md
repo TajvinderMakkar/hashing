@@ -23,11 +23,15 @@ An NVIDIA GPU is optional. Without one, everything runs on the CPU with identica
 - Piecewise hashing with a Merkle root.
 - Jobs can be paused, resumed and cancelled, and resume after a restart.
 - A cache of earlier results skips unchanged files.
+- TLSH similarity hashes (Trend Micro's locality-sensitive hash). These show that files
+  are alike, not that they are the same, so they are never used to verify files or in
+  checksum files.
 
 **Verification**
 - Check one file against an expected hash, or verify a checksum file
   (`sha256sum`/`md5sum`, BSD tag style, `hashdeep` and CSV formats).
-- Compare two files or folders.
+- Compare two files or folders. A two-file compare also gives a TLSH similarity distance,
+  so an edited copy shows as "very similar" rather than just "different".
 - Compare with history: every file is checked against its last result in an earlier job.
   A file whose content changed while its size and modified time did not is flagged as a
   mismatch.
@@ -50,14 +54,14 @@ An NVIDIA GPU is optional. Without one, everything runs on the CPU with identica
 - Hash libraries: import NSRL RDS, `hashdeep`, `md5sum` and CSV lists, and flag files as
   known-good or known-bad.
 - An audit log chained with SHA-256.
-- Reports: a PDF certificate, DFXML, CSV and JSON.
+- Reports: a PDF certificate, DFXML, CSV and JSON. The PDF and CSV include the image hashes
+  (pixel, metadata and perceptual) and TLSH results.
 
 **Interface**
 - English and Hindi, light and dark themes, adjustable text size.
 
 Not included:
-- fuzzy hashing (TLSH, ssdeep);
-- image hashes in the PDF and CSV reports (they are in the JSON export);
+- ssdeep (GPL; TLSH is used instead);
 - a FIPS-validated mode.
 
 See [ARCHITECTURE.md §15](ARCHITECTURE.md) for details.

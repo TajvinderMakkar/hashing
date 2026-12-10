@@ -54,13 +54,21 @@ std::optional<std::string> unescape_gnu(std::string_view s) {
   return out;
 }
 
+// Algorithms a checksum file can verify. Similarity hashes (TLSH) are not proof of
+// identity, so a TLSH column or tag is ignored like any unknown one.
+std::optional<Algo> parse_exact_algo(std::string_view key) {
+  const auto a = parse_algo(key);
+  if (a && algo_info(*a).family == AlgoFamily::Fuzzy) return std::nullopt;
+  return a;
+}
+
 std::optional<Algo> bsd_tag_algo(std::string_view tag) {
   std::string t = ascii_lower(tag);
   if (t == "sha3-256" || t == "sha3_256") return Algo::SHA3_256;
   if (t == "sha3-512" || t == "sha3_512") return Algo::SHA3_512;
   if (t == "xxh128") return Algo::XXH3_128;
   if (t == "xxh3" || t == "xxh3_64") return Algo::XXH3_64;
-  return parse_algo(t);
+  return parse_exact_algo(t);
 }
 
 Algo pick_by_length(size_t len, std::optional<Algo> hint, Manifest& m, bool& warned) {
@@ -110,7 +118,7 @@ Manifest parse_hashdeep(const std::vector<std::string_view>& lines) {
         } catch (const std::exception&) {
           m.warnings.push_back("Line " + std::to_string(i + 1) + ": invalid size");
         }
-      } else if (auto a = parse_algo(cols[c]); a && is_hex(f[c])) {
+      } else if (auto a = parse_exact_algo(cols[c]); a && is_hex(f[c])) {
         e.expected.emplace_back(*a, ascii_lower(f[c]));
       }
     }
@@ -129,7 +137,7 @@ Manifest parse_csv(const std::vector<std::string_view>& lines) {
     const std::string h = ascii_lower(header[c]);
     if (h == "path") path_col = static_cast<int>(c);
     if (h == "size") size_col = static_cast<int>(c);
-    algo_cols.push_back((h == "path" || h == "size") ? std::nullopt : parse_algo(h));
+    algo_cols.push_back((h == "path" || h == "size") ? std::nullopt : parse_exact_algo(h));
   }
   for (size_t i = 1; i < lines.size(); ++i) {
     if (trim(lines[i]).empty()) continue;

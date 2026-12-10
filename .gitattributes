@@ -15,3 +15,6 @@
 *.db binary
 *.zip binary
 *.iso binary
+
+# Upstream TLSH test vectors: exact bytes matter (hashes were computed on LF files)
+engine/tests/data/tlsh/** -text

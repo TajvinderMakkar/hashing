@@ -1,8 +1,11 @@
 #pragma once
 // Exports a job's results. Formats:
-//   csv      : one row per item; columns path, relative_path, size, modified_utc, status, cached, error, <algorithms>
+//   csv      : one row per item; columns path, relative_path, size, modified_utc, status, cached, error, <algorithms>,
+//              and for jobs that analyse images: image_format, image_width, image_height, pixel_sha256,
+//              metadata_sha256, ahash, dhash, phash, whash, pdq, pdq_quality, image_error.
+//              TLSH is written in its display form ("T1" + upper-case hex); empty when the file had none.
 //   json     : { hashvault, job, items[] }
-//   checksum : GNU coreutils format ("<hex>  <path>") for one algorithm, readable by sha256sum -c,
+//   checksum : GNU coreutils format ("<hex>  <path>") for one exact algorithm (never TLSH), readable by sha256sum -c,
 //              HashVault and most Windows checksum tools. Paths inside the output folder are
 //              written relative to it; others are absolute. '/' is used as separator.
 //   dfxml    : Digital Forensics XML, one <fileobject> with <hashdigest> elements per hashed file
@@ -18,7 +21,7 @@ namespace hv {
 struct ExportRequest {
   int64_t job_id = 0;
   std::string format;            // csv | json | checksum | dfxml
-  std::optional<Algo> algorithm; // checksum only; default = first algorithm of the job
+  std::optional<Algo> algorithm; // checksum only; default = first exact algorithm of the job
   std::filesystem::path output;
 };
 

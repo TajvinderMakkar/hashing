@@ -1,6 +1,7 @@
 #include "hashvault/export.h"
 
 #include <ctime>
+#include <iterator>
 #include <set>
 
 #include "hashvault/error.h"
@@ -102,6 +103,43 @@ std::vector<std::string> algorithm_columns(Store& store, const JobRow& job) {
   return cols;
 }
 
+// Image analysis columns for CSV, in order; filled from an item's detail.image.
+bool job_has_images(const JobRow& job) {
+  return job.kind == "image_scan" || (job.params.contains("image") && job.params["image"].is_object());
+}
+constexpr const char* kImageColumns[] = {"image_format", "image_width", "image_height", "pixel_sha256",
+                                         "metadata_sha256", "ahash", "dhash", "phash", "whash", "pdq",
+                                         "pdq_quality", "image_error"};
+
+std::vector<std::string> image_cells(const ItemRow& it) {
+  std::vector<std::string> c(std::size(kImageColumns));
+  if (!it.detail.is_object() || !it.detail.contains("image") || !it.detail["image"].is_object()) return c;
+  const json& im = it.detail["image"];
+  auto str = [&](const json& o, const char* k) -> std::string {
+    if (!o.contains(k) || o[k].is_null()) return {};
+    return o[k].is_string() ? o[k].get<std::string>() : o[k].dump();
+  };
+  if (im.contains("error")) {
+    c[11] = str(im, "error");
+    return c;
+  }
+  c[0] = str(im, "format");
+  c[1] = str(im, "width");
+  c[2] = str(im, "height");
+  c[3] = str(im, "pixelSha256");
+  c[4] = str(im, "metadataSha256");
+  if (im.contains("perceptual") && im["perceptual"].is_object()) {
+    const json& p = im["perceptual"];
+    c[5] = str(p, "ahash");
+    c[6] = str(p, "dhash");
+    c[7] = str(p, "phash");
+    c[8] = str(p, "whash");
+    c[9] = str(p, "pdq");
+    c[10] = str(p, "pdqQuality");
+  }
+  return c;
+}
+
 std::string gnu_line(const std::string& hex, std::string name) {
   bool escape = name.find('\n') != std::string::npos || name.find('\r') != std::string::npos;
   if (escape) {
@@ -150,17 +188,22 @@ json export_job(Store& store, const ExportRequest& req, const std::string& engin
 
   if (req.format == "csv") {
     const auto cols = algorithm_columns(store, *job);
+    const bool images = job_has_images(*job);
     AtomicFileWriter w(req.output);
     w.write("\xEF\xBB\xBF");  // BOM so Excel opens UTF-8 (Hindi, emoji) correctly
     std::string header = "path,relative_path,size,modified_utc,status,cached,error";
     for (const auto& c : cols) header += "," + c;
+    if (images)
+      for (const char* c : kImageColumns) header += std::string(",") + c;
     w.write(header + "\r\n");
     for_each_item(store, job->id, [&](const ItemRow& it) {
       std::string line = csv_escape(it.path) + "," + csv_escape(it.rel) + "," +
                          (it.size ? std::to_string(*it.size) : "") + "," +
                          (it.mtime ? iso_utc(filetime_ticks_to_unix_ms(*it.mtime)) : "") + "," + it.status + "," +
                          (it.cached ? "yes" : "no") + "," + csv_escape(it.error);
-      for (const auto& c : cols) line += "," + it.digests.value(c, std::string());
+      for (const auto& c : cols) line += "," + display_digest(c, it.digests.value(c, std::string()));
+      if (images)
+        for (const auto& cell : image_cells(it)) line += "," + csv_escape(cell);
       w.write(line + "\r\n");
       ++count;
     });
@@ -185,11 +228,17 @@ json export_job(Store& store, const ExportRequest& req, const std::string& engin
   } else if (req.format == "checksum") {
     std::string key;
     if (req.algorithm) {
+      require_exact_algorithm(*req.algorithm);  // a checksum file is for verification
       key = std::string(algo_info(*req.algorithm).key);
     } else {
-      const auto cols = algorithm_columns(store, *job);
-      if (cols.empty()) throw Error(ErrorCode::InvalidArgument, "This job has no hashes to export.");
-      key = cols.front();
+      for (const auto& c : algorithm_columns(store, *job)) {
+        const auto a = parse_algo(c);
+        if (a && algo_info(*a).family != AlgoFamily::Fuzzy) {
+          key = c;
+          break;
+        }
+      }
+      if (key.empty()) throw Error(ErrorCode::InvalidArgument, "This job has no hashes that a checksum file can hold.");
     }
     result["algorithm"] = key;
     const std::filesystem::path out_dir = strip_extended_prefix(std::filesystem::path(to_extended_path(req.output))).parent_path();
@@ -237,7 +286,9 @@ json export_job(Store& store, const ExportRequest& req, const std::string& engin
       for (const auto& info : all_algorithms()) {
         const std::string key(info.key);
         if (!it.digests.contains(key) || info.keyed) continue;
-        o += "    <hashdigest type=\"" + key + "\">" + it.digests[key].get<std::string>() + "</hashdigest>\n";
+        const std::string v = display_digest(info.id, it.digests[key].get<std::string>());
+        if (v.empty()) continue;  // TLSH of a file too small to describe
+        o += "    <hashdigest type=\"" + key + "\">" + v + "</hashdigest>\n";
       }
       o += "  </fileobject>\n";
       w.write(o);

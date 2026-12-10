@@ -8,6 +8,7 @@ The installer puts every notice under `<install folder>\resources\licenses\`:
 |---|---|
 | `native\<port>.txt` | The full licence text of each native component, copied from vcpkg's `share/<port>/copyright`. This includes the LGPL-2.1, LGPL-3.0 and GPL-3.0 texts that the LGPL components require. |
 | `native\pdq.txt` | PDQ's licence |
+| `native\tlsh.txt` | TLSH's licence (Apache-2.0 or BSD-3-Clause; HashVault uses the BSD option) and its NOTICE |
 | `native\nvidia-cuda-runtime.txt` | The CUDA Toolkit EULA (GPU build only) |
 | `npm\*.txt` | Licences of the npm packages bundled into the app window (see "App window and Electron" below) |
 | `THIRD_PARTY_LICENSES.md` | This file |
@@ -54,6 +55,7 @@ What HashVault does to meet the LGPL:
 | giflib | 6.1.3 | MIT | GIF decoding |
 | dav1d | 1.5.5 | BSD-2-Clause | AV1 decoding, for AVIF (through libheif) and AV1 video (through FFmpeg) |
 | PDQ (Meta ThreatExchange, commit `6f969578753c`) | vendored in `engine/third_party/pdq` | BSD (see `engine/third_party/pdq/LICENSE`) | PDQ perceptual hash |
+| TLSH (Trend Micro, commit `ebdec8fde93a`) | vendored in `engine/third_party/tlsh` | Apache-2.0 OR BSD-3-Clause, BSD option used (see `engine/third_party/tlsh/LICENSE` and `NOTICE.txt`) | TLSH similarity hash |
 | liblzma (XZ Utils) | 5.8.5 | 0BSD | TIFF LZMA compression; archives |
 
 **Hashing, storage and engine (Phases 1–2):**

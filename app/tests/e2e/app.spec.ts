@@ -374,6 +374,49 @@ test('PDF report and DFXML export write real files', async () => {
   expect(text).toContain('फ़ोटो.jpg</filename>');
 });
 
+test('TLSH similarity in a compare, image hashes in CSV and PDF reports', async () => {
+  const lines = Array.from({ length: 200 }, (_, i) => `Line ${i}: exhibit ${(i * 7919) % 1000} logged by examiner ${i % 7}`);
+  const a = join(work, 'notes-a.txt');
+  const b = join(work, 'notes-b.txt');
+  writeFileSync(a, lines.join('\n'));
+  writeFileSync(b, lines.map((l, i) => (i === 100 ? 'Line 100: this entry was edited' : l)).join('\n'));
+  const r = await engine<any>('job.start', { kind: 'compare', params: { a, b, algorithms: ['sha256'] } });
+  expect(r.ok, r.error?.message).toBe(true);
+  const job = await waitForJob(r.value.id);
+  const items: any = await engine('job.results', { jobId: job.id });
+  const fuzzy = items.value.items[0].detail.fuzzy;
+  expect(fuzzy.a).toMatch(/^T1[0-9A-F]{70}$/);
+  expect(fuzzy.distance).toBeLessThan(30);
+  expect(fuzzy.verdict).toBe('very_similar');
+  await page.evaluate((id) => (location.hash = `#/job/${id}`), job.id);
+  await page.locator('tbody button[aria-expanded]').first().click();
+  const panel = page.getByTestId('fuzzy-panel');
+  await expect(panel.getByText('Content similarity (TLSH)')).toBeVisible();
+  await expect(panel.getByText('Very similar', { exact: true })).toBeVisible();
+  await panel.scrollIntoViewIfNeeded();
+  await shot('26-tlsh-compare');
+
+  // The image scan from an earlier test: CSV has the image columns, the PDF renders.
+  const jobs: any = await engine('job.list', { limit: 50, state: 'completed' });
+  const scan = jobs.value.jobs.find((j: any) => j.kind === 'image_scan');
+  expect(scan).toBeTruthy();
+  const stubSave = (file: string) => app.evaluate(({ dialog }, f) => {
+    (dialog as any).showSaveDialog = async () => ({ canceled: false, filePath: f });
+  }, file);
+  const csv = join(work, 'images.csv');
+  await stubSave(csv);
+  const r1: any = await page.evaluate((id) => (window as any).hashvault.native('export.save', { jobId: id, format: 'csv', suggestedName: 'i' }), scan.id);
+  expect(r1.ok, r1.error?.message).toBe(true);
+  const rows = readFileSync(csv, 'utf8').replace(/^﻿/, '').split('\r\n');
+  expect(rows[0]).toContain('image_format,image_width,image_height,pixel_sha256,metadata_sha256,ahash,dhash,phash,whash,pdq,pdq_quality,image_error');
+  expect(rows.find((l) => l.includes('base.png'))).toMatch(/,PNG,\d+,\d+,[0-9a-f]{64},/);
+  const pdf = join(work, 'images.pdf');
+  await stubSave(pdf);
+  const r2: any = await page.evaluate((id) => (window as any).hashvault.native('report.pdf', { jobId: id, suggestedName: 'i' }), scan.id);
+  expect(r2.ok, r2.error?.message).toBe(true);
+  expect(readFileSync(pdf).subarray(0, 5).toString()).toBe('%PDF-');
+});
+
 test('Hindi, dark theme and text scaling', async () => {
   await page.locator('#lang-select').selectOption('hi');
   await page.evaluate(() => (location.hash = '#/dashboard'));

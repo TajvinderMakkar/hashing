@@ -33,7 +33,36 @@ interface Item {
   digests: Record<string, string>;
   acknowledgedBy: string;
   acknowledgedUtc: number | null;
-  detail: { known?: unknown } | null;
+  detail: { known?: unknown; image?: ImageInfo | ImageCmp; fuzzy?: Fuzzy } | null;
+}
+// detail.image of an analysed image (engine/core/src/image_analysis.cpp), or of a two-image comparison.
+interface ImageInfo {
+  format?: string;
+  width?: number;
+  height?: number;
+  frames?: number;
+  pixelSha256?: string;
+  metadataSha256?: string | null;
+  perceptual?: { ahash: string; dhash: string; phash: string; whash: string; pdq: string; pdqQuality: number };
+  error?: string;
+}
+interface ImageCmp {
+  a: ImageInfo;
+  b: ImageInfo;
+  pixelEqual: boolean | null;
+  metadataEqual: boolean | null;
+  distances?: Record<string, number>;
+  bits?: Record<string, number>;
+  error?: string;
+}
+// detail.fuzzy of a two-file comparison (engine/core/src/jobs.cpp).
+interface Fuzzy {
+  a: string | null;
+  b: string | null;
+  distance?: number;
+  verdict?: string;
+  falsePositivePercent?: number;
+  note?: string;
 }
 
 const MAX_ROWS = 5000;
@@ -58,8 +87,46 @@ const KIND: Record<string, string> = {
   verify_expected: 'Verification against an expected hash',
   verify_manifest: 'Verification against a checksum file',
   compare: 'Comparison',
+  image_scan: 'Image analysis',
+  video_scan: 'Video analysis',
   library_import: 'Hash library import',
 };
+
+const PERCEPTUAL: [string, string][] = [['ahash', 'aHash'], ['dhash', 'dHash'], ['phash', 'pHash'], ['whash', 'wHash'], ['pdq', 'PDQ']];
+const VERDICT: Record<string, string> = { very_similar: 'Very similar', similar: 'Similar', weakly_similar: 'Weakly similar', not_similar: 'Not similar' };
+const yesNo = (v: boolean | null | undefined) => (v == null ? 'not determined' : v ? 'yes' : 'no');
+
+// One image's analysis, printed under its file in the results table.
+export function imageHtml(im: ImageInfo): string {
+  if (im.error) return `<div class="err">Image analysis failed: ${esc(im.error)}</div>`;
+  const lines = [`<div class="im-h">Image: ${esc(im.format ?? '?')}, ${esc(im.width)} × ${esc(im.height)} px${im.frames && im.frames > 1 ? `, ${esc(im.frames)} frames` : ''}</div>`];
+  if (im.pixelSha256) lines.push(`<div><b>Pixel SHA-256</b> <code>${esc(group8(im.pixelSha256))}</code></div>`);
+  if (im.metadataSha256 !== undefined)
+    lines.push(`<div><b>Metadata SHA-256</b> ${im.metadataSha256 ? `<code>${esc(group8(im.metadataSha256))}</code>` : 'none (no embedded metadata)'}</div>`);
+  if (im.perceptual) {
+    const p = im.perceptual as unknown as Record<string, string>;
+    for (const [k, label] of PERCEPTUAL)
+      if (p[k]) lines.push(`<div><b>${label}</b> <code>${esc(group8(p[k]))}</code>${k === 'pdq' ? ` <span class="ack">quality ${esc(im.perceptual.pdqQuality)}/100</span>` : ''}</div>`);
+  }
+  return `<div class="im">${lines.join('')}</div>`;
+}
+
+export function imageCompareHtml(c: ImageCmp): string {
+  if (c.error) return `<div class="err">Image comparison failed: ${esc(c.error)}</div>`;
+  const dist = c.distances
+    ? PERCEPTUAL.filter(([k]) => c.distances![k] != null).map(([k, label]) => `${label} ${c.distances![k]}/${c.bits?.[k] ?? '?'}`).join(', ')
+    : '';
+  return `<div class="im"><div class="im-h">Image comparison</div><div>Identical pixels: ${yesNo(c.pixelEqual)}; identical metadata: ${yesNo(c.metadataEqual)}</div>${
+    dist ? `<div>Perceptual distances (bits differing): ${esc(dist)}</div>` : ''}${c.a ? `<div class="ack">A</div>${imageHtml(c.a)}` : ''}${c.b ? `<div class="ack">B</div>${imageHtml(c.b)}` : ''}</div>`;
+}
+
+export function fuzzyHtml(f: Fuzzy): string {
+  if (f.distance == null)
+    return `<div class="im"><div class="im-h">Content similarity (TLSH)</div><div>${esc(f.note ?? 'Not available.')}</div></div>`;
+  const fp = f.falsePositivePercent != null ? ` In the TLSH authors’ tests, unrelated files scored this low about ${esc(f.falsePositivePercent)}% of the time.` : '';
+  return `<div class="im"><div class="im-h">Content similarity (TLSH)</div><div>Distance ${esc(f.distance)}: ${esc(VERDICT[f.verdict ?? ''] ?? f.verdict)}.${fp}</div>${
+    f.a ? `<div><b>A</b> <code>${esc(group8(f.a))}</code></div>` : ''}${f.b ? `<div><b>B</b> <code>${esc(group8(f.b))}</code></div>` : ''}</div>`;
+}
 
 export async function buildReportHtml(engine: EngineHost, jobId: number): Promise<string> {
   const job = await engine.call<Job>('job.get', { jobId });
@@ -84,6 +151,8 @@ export async function buildReportHtml(engine: EngineHost, jobId: number): Promis
   const examiner = typeof settings.examinerName === 'string' && settings.examinerName ? settings.examinerName : '';
   const role = typeof settings.examinerRole === 'string' ? settings.examinerRole : '';
   const counts = (job.summary?.counts ?? {}) as Record<string, number>;
+  const hasImages = items.some((it) => it.detail?.image);
+  const hasTlsh = items.some((it) => it.detail?.fuzzy || it.digests?.tlsh);
 
   const rows = items
     .map((it) => {
@@ -95,7 +164,9 @@ export async function buildReportHtml(engine: EngineHost, jobId: number): Promis
       const known = knownList
         .map((k) => `<div class="${k.classification === 'known_bad' ? 'err' : 'ack'}">${k.classification === 'known_bad' ? 'Known bad' : k.classification === 'known_good' ? 'Known good' : 'Listed'} in “${esc(k.libraryName)}”</div>`)
         .join('');
-      return `<tr><td class="p">${esc(it.path)}${it.error ? `<div class="err">${esc(it.error)}</div>` : ''}${known}${ack}</td><td>${esc(bytes(it.size))}</td><td>${d || '—'}</td><td class="s ${esc(it.status)}">${esc(it.status.toUpperCase())}</td></tr>`;
+      const im = it.detail?.image;
+      const extra = (im ? ('pixelEqual' in im ? imageCompareHtml(im) : imageHtml(im)) : '') + (it.detail?.fuzzy ? fuzzyHtml(it.detail.fuzzy) : '');
+      return `<tr><td class="p">${esc(it.path)}${it.error ? `<div class="err">${esc(it.error)}</div>` : ''}${known}${ack}</td><td>${esc(bytes(it.size))}</td><td>${d || (extra ? '' : '—')}${extra}</td><td class="s ${esc(it.status)}">${esc(it.status.toUpperCase())}</td></tr>`;
     })
     .join('');
 
@@ -118,6 +189,7 @@ export async function buildReportHtml(engine: EngineHost, jobId: number): Promis
  .ok, .match { color: #2E7D4F; } .mismatch, .error, .missing { color: #B3261E; } .changed, .new, .moved { color: #B7791F; }
  .err { color: #B3261E; font-size: 8.5pt; } .ack { color: #5B6573; font-size: 8.5pt; }
  .note { color: #5B6573; font-size: 8.5pt; margin-top: 3mm; }
+ .im { margin-top: 1.5mm; padding-top: 1mm; border-top: 1px dashed #E3E6EB; } .im-h { font-weight: 600; color: #1F3A5F; }
  .sig { margin-top: 12mm; display: flex; gap: 20mm; } .sig div { flex: 1; border-top: 1px solid #1C2430; padding-top: 1mm; color: #5B6573; }
 </style></head><body>
 <h1>HashVault Integrity Report</h1>
@@ -147,7 +219,9 @@ export async function buildReportHtml(engine: EngineHost, jobId: number): Promis
 <h2>Results</h2>
 <table><thead><tr><th>File</th><th>Size</th><th>Digests</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>
 ${total > items.length ? `<div class="note">This report lists the first ${items.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} results. Export CSV or JSON for the complete list.</div>` : ''}
-<div class="note">Digests are lowercase hexadecimal, grouped in blocks of 8 characters for reading. Times are UTC.</div>
+<div class="note">Digests are lowercase hexadecimal, grouped in blocks of 8 characters for reading${hasTlsh ? '; TLSH values are in their standard form, “T1” followed by uppercase hexadecimal' : ''}. Times are UTC.</div>
+${hasImages ? '<div class="note">Pixel SHA-256 is computed over the decoded picture, so it is equal for files that show exactly the same pixels in different formats; metadata SHA-256 covers the embedded EXIF, XMP, ICC and text blocks. aHash, dHash, pHash, wHash and PDQ are perceptual hashes: close values mean the pictures look alike, which is evidence of similarity, not of identity.</div>' : ''}
+${hasTlsh ? '<div class="note">TLSH is a similarity hash: a distance of 0 means near identical, under 30 very similar, 100 or more unrelated. It shows that files are alike, not that they are the same; only cryptographic digests establish identity. Verdict tiers and false-positive rates are from Oliver, Cheng &amp; Chen, “TLSH – A Locality Sensitive Hash” (2013).</div>' : ''}
 <div class="sig"><div>Examiner signature</div><div>Date</div></div>
 </body></html>`;
 }

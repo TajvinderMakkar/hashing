@@ -187,7 +187,9 @@ TEST(Vectors, Registry) {
   for (const auto& info : hv::all_algorithms()) {
     EXPECT_EQ(hv::parse_algo(info.key), info.id);
     const std::string key = info.keyed ? "k" : "";
-    EXPECT_EQ(hv::hash_bytes(info.id, bytes_of("x"), bytes_of(key)).size() * 8, static_cast<size_t>(info.bits)) << info.name;
+    // TLSH needs 50+ varied bytes; it has no digest for "x".
+    const std::string input = info.family == hv::AlgoFamily::Fuzzy ? hvtest::random_bytes(512, 1) : "x";
+    EXPECT_EQ(hv::hash_bytes(info.id, bytes_of(input), bytes_of(key)).size() * 8, static_cast<size_t>(info.bits)) << info.name;
   }
   EXPECT_EQ(hv::parse_algo("SHA-256"), Algo::SHA256);
   EXPECT_EQ(hv::parse_algo("Sha3-256"), Algo::SHA3_256);

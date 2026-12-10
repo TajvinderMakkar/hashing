@@ -1,6 +1,6 @@
 # HashVault — Architecture & Plan (Phase 0)
 
-Status: **Phases 0–7 complete** (engine, Electron app, image hashing, video hashing, optional CUDA backend, performance, packaging). Start with [README.md](README.md); performance numbers are in [BENCHMARKS.md](BENCHMARKS.md). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
+Status: **Phases 0–7 complete**, plus TLSH and image hashes in reports (engine, Electron app, image hashing, video hashing, optional CUDA backend, performance, packaging). Start with [README.md](README.md); performance numbers are in [BENCHMARKS.md](BENCHMARKS.md). Plan written 2026-12-08; §15 records where the implementation differs from the plan.
 
 This document covers what is in the project folder, the full UI inventory, every place dummy data must be replaced, the toolchain, the architecture, the CPU/CUDA compute-backend design, and the phased plan. Decisions I made with sensible defaults are marked **[Decision]**. Questions that need an answer are in §14.
 
@@ -492,6 +492,42 @@ Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are
 
 ## 15. Implementation notes (differences from the plan)
 
+### After Phase 7: TLSH and image hashes in reports (2026-12-10)
+
+- **TLSH** is vendored from trendmicro/tlsh at commit `ebdec8fde93a` (the BSD option of its Apache-2.0 OR BSD-3-Clause licence), since there is no vcpkg port. Build: 128 buckets, 1-byte checksum, no threads. That gives the standard `T1` + 70 hex digest.
+  - Two upstream defects are worked around without editing the vendored files; `engine/third_party/tlsh/README.md` has the details.
+    - On MSVC, a `__BYTE_ORDER__` test chose the big-endian bit-field order, which swapped a nibble in every digest. Fixed with build definitions.
+    - The first `update()` call lost its bytes when it was shorter than 5 bytes. Fixed by buffering in `fuzzy.cpp`.
+  - The tests reproduce all 80 upstream reference digests and all 160 reference distances.
+- **TLSH is a new algorithm family, `fuzzy`.**
+  - It is stored as lowercase hex like every other digest. It is shown and exported as `T1` + uppercase (`display_digest`).
+  - Files under 50 bytes, or too uniform, have no TLSH. The digest is stored empty and shown as "—" (the CLI prints `TNULL`, as upstream does).
+- **TLSH never stands in for an exact hash.** `require_exact_algorithm` refuses it in all of these:
+  - `verify_expected`, including a pasted `T1…` value;
+  - `verify_manifest`;
+  - the CLI's `check` and `verify`;
+  - checksum exports.
+
+  Manifest parsing ignores TLSH columns, and a 70-digit value is never guessed to be TLSH.
+- **A two-file compare** computes TLSH alongside the requested hashes. It reports `detail.fuzzy`: both digests, the distance with and without the length term, and a verdict. TLSH is kept among the item's digests only if it was asked for.
+  - Verdict tiers and false-positive rates come from Table II of Oliver, Cheng & Chen (CTC 2013):
+
+    | Distance | Verdict | False-positive rate |
+    |---|---|---|
+    | under 30 | very similar | 0.00181% |
+    | under 70 | similar | 1.84% |
+    | under 100 | weakly similar | 6.43% |
+    | 100 or more | not similar | — |
+
+  - These rates were measured on the authors' corpus, and the UI and PDF say so.
+  - Folder compares do not use TLSH: their pairing is by path and exact hash.
+- **Image hashes in reports.**
+  - CSV adds `image_format … pdq_quality, image_error` columns to jobs that analyse images.
+  - The PDF prints, under each image, its format and size, pixel and metadata SHA-256, the four perceptual hashes and PDQ with its quality, or the error.
+  - Image comparisons show pixel and metadata equality and the perceptual distances.
+  - TLSH results appear in the PDF too.
+  - Explanatory notes appear only when such data is present.
+
 ### Phase 7: packaging and docs (2026-12-10)
 
 - **`build.ps1`** goes from source to a tested installer, and any failure stops it:
@@ -526,8 +562,6 @@ Phase plan impact: Cases, Audit Log and Hash Libraries land in Phase 2 (they are
   - `app/scripts/test-installer.ps1` installs silently, checks the files, shortcuts, uninstall entry and engine manifest, runs the smoke test, then uninstalls and checks the cleanup.
 - **Not tested on a clean PC.** This machine runs Windows Home, which has no Windows Sandbox, and it has every developer tool installed. [docs/INSTALL_TESTING.md](docs/INSTALL_TESTING.md) has the clean-PC and GPU-PC checklists to run before a release.
 - **Still open:**
-  - TLSH (Phase 3 note);
-  - image hashes in the PDF and CSV reports;
   - the LGPL written source offer, which needs the distributor's contact address;
   - code signing, which needs a certificate;
   - a EULA. It must allow the LGPL libraries to be replaced; see THIRD_PARTY_LICENSES.md.

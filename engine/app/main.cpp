@@ -96,11 +96,14 @@ int cmd_hash(const std::vector<std::string>& inputs, const std::string& algos_cs
           auto r = hash_file(files[i].path, req, &ctl, nullptr);
           if (as_json) {
             nlohmann::json j = {{"path", path_to_utf8(r.id.path)}, {"size", r.id.size}};
-            for (const auto& [a, hex] : r.digests) j["digests"][std::string(algo_info(a).key)] = hex;
+            // An empty TLSH (too little data to describe) is null, as "TNULL" is in TLSH's own tool.
+            for (const auto& [a, hex] : r.digests)
+              j["digests"][std::string(algo_info(a).key)] = hex.empty() ? nlohmann::json() : nlohmann::json(display_digest(a, hex));
             lines[i] = j.dump() + "\n";
           } else {
             for (const auto& [a, hex] : r.digests)
-              lines[i] += (algos.size() > 1 ? std::string(algo_info(a).key) + " " : "") + hex + "  " + display_name(files[i]) + "\n";
+              lines[i] += (algos.size() > 1 ? std::string(algo_info(a).key) + " " : "") +
+                          (hex.empty() ? std::string("TNULL") : display_digest(a, hex)) + "  " + display_name(files[i]) + "\n";
           }
         } catch (const Error& e) {
           err("hashvault: " + std::string(e.what()) + "\n");
@@ -119,6 +122,7 @@ int cmd_check(const std::string& file, const std::string& expected_in, const std
   if (!algo_name.empty()) cands = parse_algo_list(algo_name);
   else cands = algos_for_hex_length(expected.size());
   if (cands.empty()) throw Error(ErrorCode::InvalidArgument, "That hash length does not match any supported algorithm.");
+  for (Algo a : cands) require_exact_algorithm(a);
   auto r = hash_file(path_from_utf8(file), HashRequest{cands, {}, 0}, nullptr, nullptr);
   for (const auto& [a, hex] : r.digests) {
     if (hex == expected) {
@@ -135,6 +139,7 @@ int cmd_verify(const std::string& manifest_file, const std::string& base_dir, co
   const auto mpath = path_from_utf8(manifest_file);
   std::optional<Algo> override;
   if (!algo_name.empty()) override = parse_algo_list(algo_name).front();
+  if (override) require_exact_algorithm(*override);
   Manifest m = load_manifest(mpath, override);
   for (const auto& w : m.warnings) err("hashvault: warning: " + w + "\n");
   const auto base = base_dir.empty() ? mpath.parent_path() : path_from_utf8(base_dir);
@@ -276,7 +281,8 @@ int wmain(int argc, wchar_t** wargv) {
     if (*algos) {
       for (const auto& a : hv::all_algorithms())
         out(std::string(a.key) + "\t" + std::string(a.name) + "\t" + std::to_string(a.bits) + " bits" +
-            (a.legacy ? "\tlegacy" : "") + (a.keyed ? "\tneeds key" : "") + "\n");
+            (a.legacy ? "\tlegacy" : "") + (a.keyed ? "\tneeds key" : "") +
+            (a.family == hv::AlgoFamily::Fuzzy ? "\tsimilarity hash" : "") + "\n");
       return 0;
     }
     if (*version) {

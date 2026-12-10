@@ -16,6 +16,7 @@
 
 #include "hashvault/algorithms.h"
 #include "hashvault/error.h"
+#include "hashvault/fuzzy.h"
 
 namespace hv {
 namespace {
@@ -225,6 +226,8 @@ std::unique_ptr<Hasher> make_hasher(Algo a, std::span<const uint8_t> key) {
       return std::make_unique<HmacHasher>("SHA256", key);
     case Algo::HMAC_SHA512:
       return std::make_unique<HmacHasher>("SHA512", key);
+    case Algo::TLSH:
+      return make_tlsh_hasher();
     case Algo::Count_:
       break;
   }
@@ -240,6 +243,7 @@ std::vector<std::pair<std::string, std::string>> crypto_library_versions() {
                      std::to_string(XXH_versionNumber() % 100)},
       {"zlib-ng", zlibng_version()},
       {"crc32c", HV_CRC32C_VERSION},
+      {"TLSH", tlsh_library_version()},
   };
 }
 

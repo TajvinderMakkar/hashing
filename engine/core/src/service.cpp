@@ -71,6 +71,7 @@ json algorithms_json() {
   for (const auto& a : all_algorithms()) {
     const char* fam = a.family == AlgoFamily::Cryptographic ? "cryptographic"
                       : a.family == AlgoFamily::Checksum    ? "checksum"
+                      : a.family == AlgoFamily::Fuzzy       ? "fuzzy"
                                                             : "keyed";
     out.push_back({{"key", std::string(a.key)},
                    {"name", std::string(a.name)},
@@ -381,7 +382,7 @@ void Service::register_methods() {
     MultiHasher mh(req);
     mh.update({reinterpret_cast<const uint8_t*>(text.data()), text.size()});
     json d = json::object();
-    for (const auto& [a, hex] : mh.finish()) d[std::string(algo_info(a).key)] = hex;
+    for (const auto& [a, hex] : mh.finish()) d[std::string(algo_info(a).key)] = display_digest(a, hex);
     return json{{"bytes", text.size()}, {"encoding", "utf-8"}, {"digests", d}};
   });
   r.on("fs.probe", [](const json& p) {
@@ -503,7 +504,10 @@ void Service::register_methods() {
   });
   r.on("results.findByDigest", [this](const json& p) {
     json out = json::array();
-    for (const auto& it : store_->find_by_digest(normalize_hex(get_str(p, "value")), clamp_limit(p, 50, 500)))
+    // A TLSH digest may be pasted in its display form ("T1" + hex); the database keeps the hex alone.
+    std::string value = normalize_hex(get_str(p, "value"));
+    if (value.size() == 72 && value.rfind("t1", 0) == 0) value.erase(0, 2);
+    for (const auto& it : store_->find_by_digest(value, clamp_limit(p, 50, 500)))
       out.push_back(item_to_json(it));
     return out;
   });

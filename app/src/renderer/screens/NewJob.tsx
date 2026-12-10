@@ -21,6 +21,7 @@ const PRESETS: Record<Exclude<PresetId, 'custom'>, string[]> = {
 const CATEGORY_A = ['sha256', 'sha512', 'md5', 'sha1', 'blake3', 'sha3-256', 'sha3-512'];
 const CHECKSUMS = ['xxh3-64', 'xxh3-128', 'crc32', 'crc32c'];
 const KEYED = ['hmac-sha256', 'hmac-sha512'];
+const SIMILARITY = ['tlsh'];
 const BLOCK_SIZES = [
   { v: 0, key: 'new.block0', en: 'Disabled (whole file only)' },
   { v: 512, key: 'new.block512', en: '512 B sectors + Merkle tree root' },
@@ -44,6 +45,7 @@ function plainName(a: Algorithm, t: T): string {
       crc32c: t('algo.plain.crc32c', 'Simple checksum (CRC32C)'),
       'hmac-sha256': t('algo.plain.hmac-sha256', 'Keyed fingerprint (HMAC-SHA-256)'),
       'hmac-sha512': t('algo.plain.hmac-sha512', 'Keyed fingerprint (HMAC-SHA-512)'),
+      tlsh: t('algo.plain.tlsh', 'Similarity hash (TLSH)'),
     }[a.key] ?? `${a.name} (${a.bits}-bit)`
   );
 }
@@ -59,6 +61,7 @@ function algoHelp(key: string, t: T): string | undefined {
     'sha3-512': t('help.sha3', 'SHA-3 is a different design from SHA-2, standardized by NIST in 2015. Keeping both makes long-term archives robust if one family is ever weakened.'),
     hmac: t('help.hmac', 'An HMAC combines the file with a secret key. Only someone with the same key can produce the same value, which proves the hash was made by a key holder. The key is never stored or logged.'),
     piecewise: t('help.piecewise', 'Piecewise hashing records a SHA-256 for every block of the file plus a Merkle tree root. If a large image is damaged later, the block hashes show exactly which region changed.'),
+    tlsh: t('help.tlsh', 'TLSH summarises how a file\'s bytes are distributed, so files that share most of their content get close values even when they are not identical (an edited document, a patched program). Two TLSH values are compared by distance: 0 means near identical, under 30 very similar, 100 or more unrelated. It needs at least 50 bytes with some variety, and it never proves two files are the same, so it cannot be used to verify files or write checksum files.'),
     checksums: t('help.checksums', 'xxHash3 and CRC are very fast but not secure: they detect accidental corruption, not deliberate tampering.'),
   }[key];
 }
@@ -73,6 +76,7 @@ function AlgoBadge({ a }: { a: Algorithm }) {
         {a.key.startsWith('sha3') ? t('algo.fipsArchival', 'FIPS Approved • Archival') : a.key === 'sha512' ? t('algo.fipsHigh', 'FIPS Approved • High Security') : t('algo.fipsStd', 'FIPS Approved • Standard')}
       </span>
     );
+  if (a.family === 'fuzzy') return <span className="inline-block mt-xs px-xs rounded-sm bg-info-container text-on-info-container font-label text-label-sm">{t('algo.similarityOnly', 'Similarity only – not for verification')}</span>;
   if (a.family === 'checksum') return <span className={`inline-block mt-xs px-xs rounded-sm ${SUBTLE} ${T2} font-label text-label-sm`}>{t('algo.notSecure', 'Error detection only')}</span>;
   return null;
 }
@@ -127,8 +131,8 @@ function TextHasher({ algorithms }: { algorithms: Algorithm[] }) {
           {Object.entries(result.digests).map(([k, v]) => (
             <div key={k} className="px-md py-sm flex flex-wrap items-center justify-between gap-sm">
               <span className={`font-label text-label-md ${T2} w-32`}>{algorithms.find((a) => a.key === k)?.name ?? k}</span>
-              <HashText value={v} className="flex-1" />
-              <CopyButton text={v} />
+              {v ? <><HashText value={v} className="flex-1" /><CopyButton text={v} /></>
+                : <span className={`flex-1 font-label text-label-sm ${T2}`}>{t('new.tlshNone', '— TLSH needs at least 50 bytes with some variety.')}</span>}
             </div>
           ))}
         </div>
@@ -462,7 +466,7 @@ export function NewJob() {
                 <div className="p-md grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-sm">{CATEGORY_A.map(checkbox)}</div>
               </details>
 
-              <details open={keyedSelected || block > 0 || selected.some((k) => CHECKSUMS.includes(k))} className={`border ${BO} rounded`}>
+              <details open={keyedSelected || block > 0 || selected.some((k) => CHECKSUMS.includes(k) || SIMILARITY.includes(k))} className={`border ${BO} rounded`}>
                 <summary className={`min-h-[44px] px-md py-sm ${SUBTLE} font-title text-title-lg ${T1} cursor-pointer flex items-center justify-between`}>
                   <span>{t('new.catBE', 'B–D. Fast Checksums, Keyed HMAC & Piecewise Block Hashing')}</span>
                   <span className={`font-label text-label-sm ${T2}`}>{t('new.selected', '{n} selected', { n: selected.filter((k) => !CATEGORY_A.includes(k)).length + (block ? 1 : 0) })}</span>
@@ -474,6 +478,10 @@ export function NewJob() {
                       <button type="button" aria-label={t('new.explainChecksums', 'Explain fast checksums')} onClick={() => setHelp(algoHelp('checksums', t)!)} className={`text-primary dark:text-dark-on-surface ${FV} rounded`}><Icon name="help" size={18} /></button>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-sm">{CHECKSUMS.map(checkbox)}</div>
+                  </div>
+                  <div>
+                    <div className={`font-label text-label-md ${T1} mb-xs`}>{t('new.similarity', 'Similarity hash')}</div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-sm">{SIMILARITY.map(checkbox)}</div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-md">
                     <div className="flex flex-col gap-xs">

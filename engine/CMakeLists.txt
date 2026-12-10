@@ -74,6 +74,24 @@ add_library(hv_pdq STATIC
 target_include_directories(hv_pdq SYSTEM PUBLIC third_party/pdq)
 target_compile_options(hv_pdq PRIVATE /W0 /utf-8 /EHsc /guard:cf)  # third-party code: not held to /W4 /WX
 
+# ---------------- TLSH (vendored, Apache-2.0 or BSD-3-Clause; Trend Micro) ----------------
+# Standard "T1" digest: 128 buckets, 1-byte checksum. Only core/src/fuzzy.cpp includes its
+# headers, because tlsh_win_version.h defines lower-case macros (e.g. `buckets`).
+add_library(hv_tlsh STATIC
+  third_party/tlsh/src/tlsh.cpp
+  third_party/tlsh/src/tlsh_impl.cpp
+  third_party/tlsh/src/tlsh_util.cpp
+)
+target_include_directories(hv_tlsh SYSTEM PUBLIC third_party/tlsh/include)
+target_compile_definitions(hv_tlsh PUBLIC WINDOWS BUCKETS_128 CHECKSUM_1B)
+# tlsh_impl.h picks its Q-ratio bit-field order with `#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__`, GCC macros that
+# MSVC lacks; both read as 0, so the big-endian order is chosen and every digest's third byte comes out swapped
+# against the reference hashes. Name the real (little-endian) byte order. tlsh.h only forward-declares TlshImpl, so
+# this stays private to the library.
+target_compile_definitions(hv_tlsh PRIVATE __ORDER_LITTLE_ENDIAN__=1234 __ORDER_BIG_ENDIAN__=4321
+                                           __BYTE_ORDER__=__ORDER_LITTLE_ENDIAN__)
+target_compile_options(hv_tlsh PRIVATE /W0 /utf-8 /EHsc /guard:cf)  # third-party code: not held to /W4 /WX
+
 # ---------------- hashvault_core ----------------
 add_library(hashvault_core STATIC
   core/src/algorithms.cpp
@@ -82,6 +100,7 @@ add_library(hashvault_core STATIC
   core/src/export.cpp
   core/src/file_hash.cpp
   core/src/file_reader.cpp
+  core/src/fuzzy.cpp
   core/src/hashers.cpp
   core/src/image.cpp
   core/src/image_analysis.cpp
@@ -114,7 +133,7 @@ target_link_libraries(hashvault_core
   PUBLIC  hv_compile_options nlohmann_json::nlohmann_json
   PRIVATE OpenSSL::Crypto BLAKE3::blake3 xxHash::xxhash zlib-ng::zlib Crc32c::crc32c TBB::tbb
           unofficial::sqlite3::sqlite3 spdlog::spdlog LibArchive::LibArchive
-          JPEG::JPEG PNG::PNG WebP::webp WebP::webpdemux TIFF::TIFF GIF::GIF heif hv_pdq
+          JPEG::JPEG PNG::PNG WebP::webp WebP::webpdemux TIFF::TIFF GIF::GIF heif hv_pdq hv_tlsh
           ${FFMPEG_LIBRARIES}
           secur32 shell32 ole32 user32)
 target_compile_definitions(hashvault_core PRIVATE HV_CRC32C_VERSION="${Crc32c_VERSION}"
@@ -210,6 +229,7 @@ if(HASHVAULT_BUILD_TESTS)
     tests/unit/test_rpc.cpp
     tests/unit/test_util.cpp
     tests/unit/test_compute.cpp
+    tests/unit/test_fuzzy.cpp
   )
   target_include_directories(hashvault_tests PRIVATE tests/unit)
   target_link_libraries(hashvault_tests PRIVATE hashvault_core GTest::gtest GTest::gtest_main OpenSSL::Crypto JPEG::JPEG)

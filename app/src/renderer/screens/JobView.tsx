@@ -14,6 +14,7 @@ import { href, navigate } from '../router';
 import { useApp } from '../store/app';
 import { classificationMeta } from './Libraries';
 import { ImageComparePanel, ImageDetailPanel, Thumb } from '../components/image';
+import { FuzzyPanel } from '../components/fuzzy';
 import { VideoComparePanel, VideoDetailPanel, modeLabel } from '../components/video';
 
 const PAGE = 200;
@@ -204,6 +205,7 @@ function DetailView({ item, job, onAck }: { item: Item; job: Job; onAck: () => v
             {(d.byteDiff.rangesTruncated || d.byteDiff.ranges?.length > 50) && <div className={`font-label text-label-sm ${T2}`}>{t('job.rangesTruncated', 'Only the first ranges are shown.')}</div>}
           </div>
         )}
+        {d.fuzzy && <FuzzyPanel f={d.fuzzy} />}
         {d.a !== undefined && d.b !== undefined && !d.byteDiff && item.kind === 'compare_pair' && (
           <div className={`grid grid-cols-1 md:grid-cols-2 gap-md`}>
             {(['a', 'b'] as const).map((side) => (

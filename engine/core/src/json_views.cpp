@@ -24,6 +24,36 @@ json job_to_json(const JobRow& j) {
           {"error", j.error}};
 }
 
+json display_digests_json(const json& digests) {
+  if (!digests.is_object()) return digests;
+  json out = json::object();
+  for (auto it = digests.begin(); it != digests.end(); ++it)
+    out[it.key()] = it.value().is_string() ? json(display_digest(it.key(), it.value().get<std::string>())) : it.value();
+  return out;
+}
+
+namespace {
+
+// Digests inside an item's detail, in the same display form as the item's own.
+json display_detail(json d) {
+  if (!d.is_object()) return d;
+  if (d.contains("previous") && d["previous"].is_object()) {
+    auto& p = d["previous"];
+    if (p.contains("algorithm") && p.contains("value") && p["algorithm"].is_string() && p["value"].is_string())
+      p["value"] = display_digest(p["algorithm"].get<std::string>(), p["value"].get<std::string>());
+  }
+  for (const char* side : {"a", "b"})
+    if (d.contains(side) && d[side].is_object() && d[side].contains("digests"))
+      d[side]["digests"] = display_digests_json(d[side]["digests"]);
+  if (d.contains("archive") && d["archive"].is_object() && d["archive"].contains("entries") &&
+      d["archive"]["entries"].is_array())
+    for (auto& e : d["archive"]["entries"])
+      if (e.is_object() && e.contains("digests")) e["digests"] = display_digests_json(e["digests"]);
+  return d;
+}
+
+}  // namespace
+
 json item_to_json(const ItemRow& r) {
   return {{"id", r.id},
           {"jobId", r.job_id},
@@ -38,8 +68,8 @@ json item_to_json(const ItemRow& r) {
           {"cached", r.cached},
           {"seconds", r.seconds},
           {"finishedUtc", r.finished_utc},
-          {"digests", r.digests},
-          {"detail", r.detail},
+          {"digests", display_digests_json(r.digests)},
+          {"detail", display_detail(r.detail)},
           {"acknowledgedBy", r.ack_by},
           {"acknowledgedUtc", r.ack_utc ? json(*r.ack_utc) : json(nullptr)}};
 }

@@ -117,6 +117,31 @@ TEST_F(ImageJobs, ImageScanGroupsDuplicatesAndWritesThumbnails) {
   EXPECT_EQ(job2.at("summary").at("images").at("nonImages"), 1);
   const auto its2 = items(job2.at("id"));
   EXPECT_EQ(item_by_name(its2, "renamed.dat").at("status"), "ok");
+
+  // CSV export carries the image analysis next to the file hashes.
+  const auto csv_path = t / L"images.csv";
+  ok("export.write", {{"jobId", job.at("id")}, {"format", "csv"}, {"path", u8(csv_path)}});
+  const std::string csv = hvtest::read_file(csv_path);
+  const auto header = csv.substr(3, csv.find("\r\n") - 3);  // after the BOM
+  EXPECT_NE(header.find(",image_format,image_width,image_height,pixel_sha256,metadata_sha256,ahash,dhash,phash,whash,pdq,"
+                        "pdq_quality,image_error"),
+            std::string::npos)
+      << header;
+  const auto row_of = [&](const std::string& name) {
+    const auto at = csv.find(name + ",");
+    EXPECT_NE(at, std::string::npos) << name;
+    const auto start = csv.rfind("\r\n", at) + 2;
+    return csv.substr(start, csv.find("\r\n", at) - start);
+  };
+  const auto png_row = row_of("base.png");
+  const auto& p = img.at("perceptual");
+  EXPECT_NE(png_row.find(",PNG," + img.at("width").dump() + "," + img.at("height").dump() + "," + expected_pixel("base") + ","),
+            std::string::npos)
+      << png_row;
+  for (const char* k : {"ahash", "dhash", "phash", "whash", "pdq"})
+    EXPECT_NE(png_row.find("," + p.at(k).get<std::string>() + ","), std::string::npos) << k << ": " << png_row;
+  const auto bad_row = row_of("broken.jpg");
+  EXPECT_NE(bad_row.find("truncated"), std::string::npos) << bad_row;
 }
 
 TEST_F(ImageJobs, FileHashImageOption) {

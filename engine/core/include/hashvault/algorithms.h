@@ -26,10 +26,14 @@ enum class Algo : uint8_t {
   CRC32C,
   HMAC_SHA256,
   HMAC_SHA512,
+  TLSH,
   Count_
 };
 
-enum class AlgoFamily : uint8_t { Cryptographic, Checksum, Keyed };
+// Fuzzy: a similarity digest (TLSH). Equal inputs give equal digests, but similar
+// inputs give *close* digests, so it says how alike two files are, not that they are
+// the same. It is never used to verify a file against an expected value.
+enum class AlgoFamily : uint8_t { Cryptographic, Checksum, Keyed, Fuzzy };
 
 struct AlgoInfo {
   Algo id;
@@ -45,6 +49,17 @@ struct AlgoInfo {
 std::span<const AlgoInfo> all_algorithms();
 const AlgoInfo& algo_info(Algo a);
 std::optional<Algo> parse_algo(std::string_view key);   // case-insensitive; accepts "sha-256", "SHA256", ...
+
+// Digests are stored as lowercase hex of the digest bytes. This returns the form people
+// and other tools expect: unchanged for every algorithm except TLSH, which is written
+// "T1" + uppercase hex (the reference implementation rejects lowercase). An empty digest
+// (TLSH of a file too small or too uniform to describe) stays empty.
+std::string display_digest(Algo a, std::string_view hex);
+std::string display_digest(std::string_view algo_key, std::string_view hex);
+
+// Throws InvalidArgument for a similarity hash (TLSH): it cannot prove that a file is
+// the one expected, so verification against an expected value refuses it.
+void require_exact_algorithm(Algo a);
 
 // Incremental hasher. Not thread-safe; one instance per stream.
 class Hasher {
