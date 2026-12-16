@@ -17,6 +17,7 @@ import { NewJob } from './screens/NewJob';
 import { Reports } from './screens/Reports';
 import { Settings } from './screens/Settings';
 import { Verify } from './screens/Verify';
+import { FileTools } from './screens/FileTools';
 import { startAppStore, useApp } from './store/app';
 
 function Screen() {
@@ -58,6 +59,8 @@ function Screen() {
       const jobId = Number.isInteger(j) && j > 0 ? j : undefined;
       return <VideoAnalysis key={jobId ?? 0} jobId={jobId} />;
     }
+    case 'tools':
+      return <FileTools />;
     case 'audit':
       return <AuditLog />;
     case 'settings':

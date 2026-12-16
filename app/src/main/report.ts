@@ -4,6 +4,9 @@ import { BrowserWindow, app } from 'electron';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EngineHost } from './engine-host';
+import { describeFiles, formatDate } from './filetools/metadata';
+import { displayMAC, formatFileSize } from './filetools/system_info';
+import type { Stamp } from './job-report';
 
 interface Job {
   id: number;
@@ -71,17 +74,9 @@ const esc = (s: unknown) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const utc = (ms: number | null | undefined) => (ms ? new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : '—');
 const group8 = (h: string) => h.replace(/(.{8})(?=.)/g, '$1 ');
-function bytes(n: number | null | undefined): string {
-  if (n == null) return '—';
-  const u = ['bytes', 'KB', 'MB', 'GB', 'TB'];
-  let v = n,
-    i = 0;
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return i === 0 ? `${n} bytes` : `${v.toFixed(2)} ${u[i]} (${n.toLocaleString('en-US')} bytes)`;
-}
+const bytes = (n: number | null | undefined) => (n == null ? '—' : formatFileSize(n));
+// Reading details takes time per file, so a very large job lists them for the first files only.
+const MAX_METADATA_FILES = 1000;
 const KIND: Record<string, string> = {
   file_hash: 'File hashing',
   verify_expected: 'Verification against an expected hash',
@@ -128,7 +123,7 @@ export function fuzzyHtml(f: Fuzzy): string {
     f.a ? `<div><b>A</b> <code>${esc(group8(f.a))}</code></div>` : ''}${f.b ? `<div><b>B</b> <code>${esc(group8(f.b))}</code></div>` : ''}</div>`;
 }
 
-export async function buildReportHtml(engine: EngineHost, jobId: number): Promise<string> {
+export async function buildReportHtml(engine: EngineHost, jobId: number, stamp: Stamp, includeMetadata: boolean): Promise<string> {
   const job = await engine.call<Job>('job.get', { jobId });
   const info = await engine.call<{ version: string; libraries: { name: string; version: string }[]; device: string; cpu: { brand: string } }>('engine.info');
   const settings = await engine.call<Record<string, unknown>>('settings.get');
@@ -148,25 +143,34 @@ export async function buildReportHtml(engine: EngineHost, jobId: number): Promis
     offset += page.items.length;
     if (page.items.length === 0 || offset >= total) break;
   }
-  const examiner = typeof settings.examinerName === 'string' && settings.examinerName ? settings.examinerName : '';
   const role = typeof settings.examinerRole === 'string' ? settings.examinerRole : '';
+  // Only the algorithms chosen for this job are printed, whatever else a result may carry.
+  const asked = Array.isArray(job.params?.algorithms) ? (job.params.algorithms as string[]) : [];
+  const shown = (key: string) => asked.length === 0 || asked.includes(key);
+  const onDisk = includeMetadata ? items.filter((it) => it.path && it.status !== 'missing').map((it) => it.path).slice(0, MAX_METADATA_FILES) : [];
+  const details = await describeFiles([...new Set(onDisk)]);
   const counts = (job.summary?.counts ?? {}) as Record<string, number>;
   const hasImages = items.some((it) => it.detail?.image);
-  const hasTlsh = items.some((it) => it.detail?.fuzzy || it.digests?.tlsh);
+  const hasTlsh = items.some((it) => (it.detail?.fuzzy && shown('tlsh')) || (it.digests?.tlsh && shown('tlsh')));
 
   const rows = items
     .map((it) => {
       const d = Object.entries(it.digests ?? {})
+        .filter(([k]) => shown(k))
         .map(([k, v]) => `<div><b>${esc(k.toUpperCase())}</b> <code>${esc(group8(v))}</code></div>`)
         .join('');
-      const ack = it.acknowledgedBy ? `<div class="ack">Acknowledged by ${esc(it.acknowledgedBy)}, ${esc(utc(it.acknowledgedUtc))}</div>` : '';
+      const ack = it.acknowledgedBy ? `<div class="ack">Acknowledged, ${esc(utc(it.acknowledgedUtc))}</div>` : '';
       const knownList = (Array.isArray(it.detail?.known) ? it.detail.known : []) as { libraryName: string; classification: string }[];
       const known = knownList
         .map((k) => `<div class="${k.classification === 'known_bad' ? 'err' : 'ack'}">${k.classification === 'known_bad' ? 'Known bad' : k.classification === 'known_good' ? 'Known good' : 'Listed'} in “${esc(k.libraryName)}”</div>`)
         .join('');
       const im = it.detail?.image;
-      const extra = (im ? ('pixelEqual' in im ? imageCompareHtml(im) : imageHtml(im)) : '') + (it.detail?.fuzzy ? fuzzyHtml(it.detail.fuzzy) : '');
-      return `<tr><td class="p">${esc(it.path)}${it.error ? `<div class="err">${esc(it.error)}</div>` : ''}${known}${ack}</td><td>${esc(bytes(it.size))}</td><td>${d || (extra ? '' : '—')}${extra}</td><td class="s ${esc(it.status)}">${esc(it.status.toUpperCase())}</td></tr>`;
+      const extra = (im ? ('pixelEqual' in im ? imageCompareHtml(im) : imageHtml(im)) : '') + (it.detail?.fuzzy && shown('tlsh') ? fuzzyHtml(it.detail.fuzzy) : '');
+      const found = details.get(it.path);
+      const meta = found?.rows
+        ? `<tr class="meta"><td colspan="4"><b>Metadata</b>${it.size != null && found.size !== it.size ? '<div class="err">This file has changed on disk since it was hashed. The details below are of the file as it is now.</div>' : ''}<table>${found.rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></td></tr>`
+        : '';
+      return `<tr><td class="p">${esc(it.path)}${it.error ? `<div class="err">${esc(it.error)}</div>` : ''}${known}${ack}</td><td>${esc(bytes(it.size))}</td><td>${d || (extra ? '' : '—')}${extra}</td><td class="s ${esc(it.status)}">${esc(it.status.toUpperCase())}</td></tr>${meta}`;
     })
     .join('');
 
@@ -190,12 +194,19 @@ export async function buildReportHtml(engine: EngineHost, jobId: number): Promis
  .err { color: #B3261E; font-size: 8.5pt; } .ack { color: #5B6573; font-size: 8.5pt; }
  .note { color: #5B6573; font-size: 8.5pt; margin-top: 3mm; }
  .im { margin-top: 1.5mm; padding-top: 1mm; border-top: 1px dashed #E3E6EB; } .im-h { font-weight: 600; color: #1F3A5F; }
+ .meta td { background: #F8F9FB; font-size: 8.5pt; } .meta table td { border: 0; padding: 0.4mm 2mm; overflow-wrap: anywhere; } .meta table td:first-child { width: 55mm; color: #5B6573; }
+ .watermark { position: fixed; top: 42%; left: 0; right: 0; text-align: center; font-size: 84pt; font-weight: 700; color: #1F3A5F; opacity: 0.07; transform: rotate(-35deg); z-index: 1000; pointer-events: none; }
  .sig { margin-top: 12mm; display: flex; gap: 20mm; } .sig div { flex: 1; border-top: 1px solid #1C2430; padding-top: 1mm; color: #5B6573; }
 </style></head><body>
+<div class="watermark">HashVault</div>
 <h1>HashVault Integrity Report</h1>
 <div class="sub">${esc(job.displayId)} · ${esc(KIND[job.kind] ?? job.kind)} · generated ${esc(utc(Date.now()))}</div>
 <h2>Job</h2>
 <table class="kv">
+<tr><td>Report ID</td><td><code>${esc(stamp.id)}</code></td></tr>
+<tr><td>Generated on</td><td>${esc(formatDate(new Date(stamp.createdAt)))}</td></tr>
+<tr><td>Generated by (MAC address)</td><td><code>${esc(displayMAC(stamp.mac))}</code></td></tr>
+<tr><td>Hashing algorithm</td><td>${esc(asked.map((k) => k.toUpperCase()).join(', ') || 'As listed with each file')}</td></tr>
 <tr><td>Job</td><td>${esc(job.displayId)}</td></tr>
 <tr><td>Case</td><td>${esc(caseLabel)}</td></tr>
 <tr><td>State</td><td>${esc(job.state)}${job.error ? ` — ${esc(job.error)}` : ''}</td></tr>
@@ -205,7 +216,7 @@ export async function buildReportHtml(engine: EngineHost, jobId: number): Promis
 <tr><td>Items</td><td>${job.filesDone} processed of ${job.filesTotal}; ${job.filesFailed} failed; ${job.mismatches} mismatches</td></tr>
 <tr><td>Outcome counts</td><td>${esc(Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(', ') || '—')}</td></tr>
 <tr><td>Data processed</td><td>${esc(bytes(job.bytesDone))}</td></tr>
-<tr><td>Examiner</td><td>${esc(examiner || '—')}${role ? `, ${esc(role)}` : ''}</td></tr>
+${role ? `<tr><td>Examiner role</td><td>${esc(role)}</td></tr>` : ''}
 </table>
 <h2>Environment</h2>
 <table class="kv">
@@ -222,11 +233,12 @@ ${total > items.length ? `<div class="note">This report lists the first ${items.
 <div class="note">Digests are lowercase hexadecimal, grouped in blocks of 8 characters for reading${hasTlsh ? '; TLSH values are in their standard form, “T1” followed by uppercase hexadecimal' : ''}. Times are UTC.</div>
 ${hasImages ? '<div class="note">Pixel SHA-256 is computed over the decoded picture, so it is equal for files that show exactly the same pixels in different formats; metadata SHA-256 covers the embedded EXIF, XMP, ICC and text blocks. aHash, dHash, pHash, wHash and PDQ are perceptual hashes: close values mean the pictures look alike, which is evidence of similarity, not of identity.</div>' : ''}
 ${hasTlsh ? '<div class="note">TLSH is a similarity hash: a distance of 0 means near identical, under 30 very similar, 100 or more unrelated. It shows that files are alike, not that they are the same; only cryptographic digests establish identity. Verdict tiers and false-positive rates are from Oliver, Cheng &amp; Chen, “TLSH – A Locality Sensitive Hash” (2013).</div>' : ''}
+<div class="note">The SHA-256 of this saved report is written next to it in a .sha256 file. File Tools → Trace report tells whether this file is unchanged, and which computer made it and when. The MAC address is of the computer that made this report. Metadata is copied from each file and from this computer’s file system when the report was made.</div>
 <div class="sig"><div>Examiner signature</div><div>Date</div></div>
 </body></html>`;
 }
 
-export async function renderPdf(html: string): Promise<Buffer> {
+export async function renderPdf(html: string, id = ''): Promise<Buffer> {
   const dir = mkdtempSync(join(app.getPath('temp'), 'hv-report-'));
   const file = join(dir, 'report.html');
   writeFileSync(file, html, 'utf8');
@@ -238,7 +250,7 @@ export async function renderPdf(html: string): Promise<Buffer> {
     await win.loadFile(file);
     return await win.webContents.printToPDF({ pageSize: 'A4', printBackground: true, displayHeaderFooter: true,
       headerTemplate: '<span></span>',
-      footerTemplate: '<div style="font-size:8px;width:100%;text-align:center;color:#5B6573">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>',
+      footerTemplate: `<div style="font-size:8px;width:100%;text-align:center;color:#5B6573">${esc(id)} &nbsp; Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>`,
       margins: { top: 0.4, bottom: 0.6, left: 0.4, right: 0.4 } });
   } finally {
     win.destroy();

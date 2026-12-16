@@ -29,6 +29,8 @@ module.exports = {
   electronLanguages: ['en-US', 'hi'],
 
   extraResources: [
+    // Optional CUDA helper for File Tools; the CPU is used when it cannot run.
+    { from: join(__dirname, 'native'), to: 'native' },
     { from: join(stage, 'engine'), to: 'engine' },
     { from: join(stage, 'licenses'), to: 'licenses' },
     { from: join(stage, 'engine-manifest.json'), to: 'engine-manifest.json' },

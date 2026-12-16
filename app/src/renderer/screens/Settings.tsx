@@ -7,7 +7,7 @@ import { Button, Card, Field, INPUT, Modal, T1, T2 } from '../components/ui';
 import { locale, useT } from '../i18n';
 import { formatNumber } from '../lib/format';
 import { href } from '../router';
-import { useApp, type Prefs } from '../store/app';
+import { DEFAULTABLE_ALGORITHMS, hashingSettings, useApp, type HashingSettings, type Prefs } from '../store/app';
 
 interface AppInfo {
   version: string;
@@ -78,6 +78,24 @@ export function Settings() {
       toast('error', errorMessage(e));
     }
   };
+  const hashing = hashingSettings(settings);
+  const setHashing = async (change: Partial<HashingSettings>) => {
+    // Shown at once, so quick clicks build on each other; put back if the engine refuses it.
+    const before = useApp.getState().settings;
+    const value = { ...hashingSettings(before), ...change };
+    useApp.setState({ settings: { ...before, hashing: value } });
+    try {
+      await setSetting('hashing', value);
+    } catch (e) {
+      useApp.setState({ settings: { ...useApp.getState().settings, hashing: before.hashing } });
+      toast('error', errorMessage(e));
+    }
+  };
+  const toggleDefault = (key: string) => {
+    const next = hashing.algorithms.includes(key) ? hashing.algorithms.filter((k) => k !== key) : [...hashing.algorithms, key];
+    if (!next.length) return toast('error', t('settings.keepOneAlgo', 'Keep at least one default algorithm.'));
+    void setHashing({ algorithms: next });
+  };
   const dirty = name.trim() !== (settings.examinerName ?? '') || role.trim() !== (settings.examinerRole ?? '');
 
   return (
@@ -118,6 +136,32 @@ export function Settings() {
             {t('settings.expertTerms', 'Show expert algorithm names (e.g. “SHA-256 (256-bit)” instead of plain descriptions)')}
           </label>
           <div><Button icon="restart_alt" onClick={() => setPref('tourSeen', false)}>{t('settings.showTour', 'Show the welcome tour again')}</Button></div>
+        </Card>
+
+        <Card label={t('settings.hashing', 'Hashing & reports')}>
+          <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.hashing', 'Hashing & reports')}</h2>
+          <fieldset className="flex flex-col gap-xs">
+            <legend className={`font-label text-label-md ${T1} mb-xs`}>{t('settings.defaultAlgos', 'Default hashing algorithms')}</legend>
+            <div className="flex flex-wrap gap-md">
+              {DEFAULTABLE_ALGORITHMS.map(([key, name]) => (
+                <label key={key} className={`inline-flex items-center gap-xs font-label text-label-md ${T1}`}>
+                  <input type="checkbox" className="text-primary" checked={hashing.algorithms.includes(key)} onChange={() => toggleDefault(key)} />
+                  {name}
+                </label>
+              ))}
+            </div>
+            <p className={`font-body text-label-sm ${T2}`}>{t('settings.defaultAlgosHint', 'These are selected when you open New Hash Job or File Tools. SHA-256, SHA-512 and MD5 until you change them.')}</p>
+          </fieldset>
+          <label className={`flex items-start gap-sm font-label text-label-md ${T1}`}>
+            <input type="checkbox" className="mt-1 text-primary" checked={hashing.allowMerkle} onChange={(e) => void setHashing({ allowMerkle: e.target.checked })} />
+            <span>{t('settings.allowMerkle', 'Allow Merkle root calculation')}
+              <span className={`block font-body text-label-sm ${T2}`}>{t('settings.allowMerkleHint', 'Off: no Merkle root is calculated anywhere. On: the Merkle tree tool and block hashing can be used, and File Tools reports include a folder master hash.')}</span></span>
+          </label>
+          <label className={`flex items-start gap-sm font-label text-label-md ${T1}`}>
+            <input type="checkbox" className="mt-1 text-primary" checked={hashing.reportMetadata} onChange={(e) => void setHashing({ reportMetadata: e.target.checked })} />
+            <span>{t('settings.reportMetadata', 'Add file metadata to reports')}
+              <span className={`block font-body text-label-sm ${T2}`}>{t('settings.reportMetadataHint', 'Size, created and modified times, owner, location, GPS, camera, author and whatever else each file stores.')}</span></span>
+          </label>
         </Card>
 
         <ComputeCard info={info} />

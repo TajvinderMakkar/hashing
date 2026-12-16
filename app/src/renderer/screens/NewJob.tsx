@@ -9,10 +9,10 @@ import {
 import { locale, useT, type T } from '../i18n';
 import { baseName, formatBytes, formatNumber } from '../lib/format';
 import { href, navigate } from '../router';
-import { useApp } from '../store/app';
+import { hashingSettings, useApp } from '../store/app';
 
-type PresetId = 'legal' | 'verify' | 'fast' | 'archival' | 'custom';
-const PRESETS: Record<Exclude<PresetId, 'custom'>, string[]> = {
+type PresetId = 'default' | 'legal' | 'verify' | 'fast' | 'archival' | 'custom';
+const PRESETS: Record<Exclude<PresetId, 'custom' | 'default'>, string[]> = {
   legal: ['md5', 'sha1', 'sha256', 'sha512'],
   verify: ['sha256'],
   fast: ['xxh3-128', 'crc32'],
@@ -97,7 +97,7 @@ function iconFor(p: Probe): string {
 function TextHasher({ algorithms }: { algorithms: Algorithm[] }) {
   const t = useT();
   const [text, setText] = useState('');
-  const [algos, setAlgos] = useState<string[]>(['sha256']);
+  const [algos, setAlgos] = useState<string[]>(() => hashingSettings(useApp.getState().settings).algorithms);
   const [result, setResult] = useState<{ bytes: number; digests: Record<string, string> } | null>(null);
   const [error, setError] = useState('');
   const run = async () => {
@@ -152,8 +152,11 @@ export function NewJob() {
   const [queue, setQueue] = useState<Probe[]>([]);
   const [probing, setProbing] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [preset, setPreset] = useState<PresetId>('legal');
-  const [selected, setSelected] = useState<string[]>(PRESETS.legal);
+  const hashing = hashingSettings(useApp((s) => s.settings));
+  const [preset, setPreset] = useState<PresetId>('default');
+  const [picked, setSelected] = useState<string[]>([]);
+  // Until something is changed here, the selection follows Settings.
+  const selected = preset === 'default' ? hashing.algorithms : picked;
   const [hmacKey, setHmacKey] = useState('');
   const [hmacHex, setHmacHex] = useState(false);
   const [block, setBlock] = useState(0);
@@ -213,11 +216,11 @@ export function NewJob() {
 
   const choosePreset = (p: Exclude<PresetId, 'custom'>) => {
     setPreset(p);
-    setSelected(PRESETS[p]);
+    if (p !== 'default') setSelected(PRESETS[p]);
   };
   const toggle = (key: string, on: boolean) => {
     setPreset('custom');
-    setSelected((s) => (on ? [...s, key] : s.filter((x) => x !== key)));
+    setSelected(on ? [...selected, key] : selected.filter((x) => x !== key));
   };
 
   const keyedSelected = selected.some((k) => KEYED.includes(k));
@@ -247,7 +250,7 @@ export function NewJob() {
         params: {
           inputs: queue.map((p) => p.path),
           algorithms: ordered,
-          piecewiseBlockSize: block,
+          piecewiseBlockSize: hashing.allowMerkle ? block : 0,
           useCache,
           archiveEntries: hasArchives && archiveEntries,
           compareWithHistory: history,
@@ -441,14 +444,23 @@ export function NewJob() {
       {tab === 'files' && (
         <>
           <section aria-label={t('new.presetsAria', 'Purpose presets')} className={`${SURF} p-lg flex flex-col gap-md`}>
-            <h2 className={`font-headline text-headline-md ${T1}`}>{t('new.presetsTitle', '2. Choose Purpose Preset')}</h2>
+            <h2 className={`font-headline text-headline-md ${T1}`}>{t('new.algoHeading', '2. Hashing algorithm')}</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-md">
+              {presetCard('default', t('preset.default', 'Default (from Settings)'), hashing.algorithms.map((k) => byKey.get(k)?.name ?? k).join(' + '))}
               {presetCard('legal', t('preset.legal', 'Legal evidence / court submission'), t('preset.legalText', 'MD5 + SHA-1 + SHA-256 + SHA-512, with a PDF report available after hashing'))}
               {presetCard('verify', t('preset.verify', 'Verify a download / file is unchanged'), t('preset.verifyText', 'Standard SHA-256 cryptographic fingerprint'))}
               {presetCard('fast', t('preset.fast', 'Fast check of many files'), t('preset.fastText', 'xxHash3 + CRC32 high-throughput checksums'))}
               {presetCard('archival', t('preset.archival', 'Government archival (long-term)'), t('preset.archivalText', 'SHA-256 + SHA3-512 + BLAKE3'))}
             </div>
             {preset === 'custom' && <p className={`font-label text-label-md ${T2}`}><Icon name="tune" size={18} /> {t('new.custom', 'Custom selection (changed in the algorithm list below)')}</p>}
+            {simple && (
+              <details className={`border ${BO} rounded`}>
+                <summary className={`min-h-[44px] px-md py-sm ${SUBTLE} font-label text-label-lg ${T1} cursor-pointer`}>
+                  {t('new.changeAlgos', 'Change algorithms: {names}', { names: selected.map((k) => byKey.get(k)?.name ?? k).join(', ') || '—' })}
+                </summary>
+                <div className="p-md grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-sm">{CATEGORY_A.map(checkbox)}</div>
+              </details>
+            )}
           </section>
 
           {!simple && (
@@ -499,10 +511,11 @@ export function NewJob() {
                         <label htmlFor="block" className={`font-label text-label-md ${T1}`}>{t('new.block', 'Piecewise Block Size (Disk Images)')}</label>
                         <button type="button" aria-label={t('new.explainPiecewise', 'Explain piecewise hashing')} onClick={() => setHelp(algoHelp('piecewise', t)!)} className={`text-primary dark:text-dark-on-surface ${FV} rounded`}><Icon name="help" size={18} /></button>
                       </div>
-                      <select id="block" value={block} onChange={(e) => { setBlock(Number(e.target.value)); }} className={`${INPUT} font-label text-label-md`}>
+                      <select id="block" value={hashing.allowMerkle ? block : 0} disabled={!hashing.allowMerkle} onChange={(e) => { setBlock(Number(e.target.value)); }} className={`${INPUT} font-label text-label-md`}>
                         {BLOCK_SIZES.map((b) => <option key={b.v} value={b.v}>{t(b.key, b.en)}</option>)}
                       </select>
-                      {block > 0 && <span className={`font-body text-label-sm ${T2}`}>{t('new.blockNote', 'Piecewise hashing always reads the file (the rehash cache is not used).')}</span>}
+                      {!hashing.allowMerkle && <span className={`font-body text-label-sm ${T2}`}>{t('new.merkleOff', 'Block hashing calculates a Merkle root, which is turned off. You can allow it in Settings → Hashing & reports.')}</span>}
+                      {hashing.allowMerkle && block > 0 && <span className={`font-body text-label-sm ${T2}`}>{t('new.blockNote', 'Piecewise hashing always reads the file (the rehash cache is not used).')}</span>}
                     </div>
                   </div>
                 </div>

@@ -10,6 +10,8 @@ import {
 import { EngineError, EngineHost } from './engine-host';
 import { initLog, log, logFile } from './log';
 import { buildReportHtml, renderPdf } from './report';
+import * as fileTools from './filetools/service';
+import { newReport, registerReport } from './job-report';
 
 const CSP = [
   "default-src 'none'",
@@ -175,8 +177,63 @@ function trustedSender(e: Electron.IpcMainInvokeEvent): boolean {
   return url.startsWith('hv://app/') && e.sender === win?.webContents;
 }
 
+// Reports made by File Tools on this computer, for "Trace report".
+const reportRegistry = join(dataDir, 'report-registry.json');
+
+// Settings -> Hashing & reports. A Merkle root is only computed after the user allows it there.
+async function hashingSettings(): Promise<{ allowMerkle: boolean; reportMetadata: boolean }> {
+  const s = await engine.call<{ hashing?: { allowMerkle?: unknown; reportMetadata?: unknown } }>('settings.get');
+  return { allowMerkle: s.hashing?.allowMerkle === true, reportMetadata: s.hashing?.reportMetadata !== false };
+}
+const MERKLE_OFF = 'Merkle root is turned off. Allow it first in Settings → Hashing & reports.';
+
+async function runFileTool(params: any): Promise<unknown> {
+  const prefs = await hashingSettings();
+  if (params.action === 'merkle' && !prefs.allowMerkle) throw new Error(MERKLE_OFF);
+  params.options = { ...params.options, masterHash: prefs.allowMerkle, metadata: prefs.reportMetadata };
+  if (params.action !== 'chain-verify') return fileTools.run(params.action, params.indexes, params.options);
+  const r = await dialog.showOpenDialog(win!, { properties: ['openFile'], filters: [{ name: 'Audit chain', extensions: ['json'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(await readFile(r.filePaths[0], 'utf8'));
+  } catch {
+    throw new Error('This is not an audit chain file.');
+  }
+  return fileTools.run(params.action, params.indexes, params.options, data);
+}
+
 async function handleNative(op: NativeOp, params: any): Promise<unknown> {
   switch (op) {
+    case 'tools.add':
+      return fileTools.add(params.paths);
+    case 'tools.list':
+      return fileTools.list();
+    case 'tools.clear':
+      return fileTools.clear();
+    case 'tools.run':
+      return runFileTool(params);
+    case 'tools.status':
+      return fileTools.status();
+    case 'tools.cancel':
+      return fileTools.cancel();
+    case 'tools.text':
+      return fileTools.text(params);
+    case 'tools.info':
+      return fileTools.info();
+    case 'tools.save':
+      return fileTools.save(params.kind, {
+        registry: reportRegistry,
+        printPdf: renderPdf,
+        ask: async (name, ext) => {
+          const r = await dialog.showSaveDialog(win!, { defaultPath: name, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+          return r.canceled || !r.filePath ? null : r.filePath;
+        },
+      });
+    case 'tools.trace': {
+      const r = await dialog.showOpenDialog(win!, { properties: ['openFile'], filters: [{ name: 'HashVault report', extensions: ['pdf', 'csv', 'html'] }] });
+      return r.canceled || !r.filePaths[0] ? null : fileTools.trace(r.filePaths[0], reportRegistry);
+    }
     case 'dialog.open': {
       const props: Electron.OpenDialogOptions['properties'] = params.kind === 'folder' ? ['openDirectory'] : ['openFile'];
       if (params.multi) props.push('multiSelections');
@@ -196,16 +253,20 @@ async function handleNative(op: NativeOp, params: any): Promise<unknown> {
         filters: [{ name: params.format.toUpperCase(), extensions: [ext] }],
       });
       if (r.canceled || !r.filePath) return null;
-      return engine.call('export.write', { jobId: params.jobId, format: params.format, algorithm: params.algorithm, path: r.filePath }, 600_000);
+      const written = await engine.call('export.write', { jobId: params.jobId, format: params.format, algorithm: params.algorithm, path: r.filePath }, 600_000);
+      await registerReport(engine, params.jobId, await newReport(reportRegistry), r.filePath, reportRegistry);
+      return written;
     }
     case 'report.pdf': {
+      const stamp = await newReport(reportRegistry);
       const r = await dialog.showSaveDialog(win!, {
-        defaultPath: params.suggestedName.replace(/[\\/:*?"<>|]/g, '_') + '.pdf',
+        defaultPath: stamp.id + '.pdf',
         filters: [{ name: 'PDF', extensions: ['pdf'] }],
       });
       if (r.canceled || !r.filePath) return null;
-      const pdf = await renderPdf(await buildReportHtml(engine, params.jobId));
+      const pdf = await renderPdf(await buildReportHtml(engine, params.jobId, stamp, (await hashingSettings()).reportMetadata), stamp.id);
       await writeFile(r.filePath, pdf);
+      await registerReport(engine, params.jobId, stamp, r.filePath, reportRegistry);
       log('info', 'report.pdf', { jobId: params.jobId, path: r.filePath, bytes: pdf.length });
       return { path: r.filePath, bytes: pdf.length };
     }
@@ -259,6 +320,9 @@ function registerIpc(): void {
       return fail(new EngineError('The request was not valid: ' + parsed.error.issues[0]?.message, 'InvalidArgument'));
     }
     try {
+      const job = parsed.data as { kind?: string; params?: { piecewiseBlockSize?: number } };
+      if (method === 'job.start' && job.kind === 'file_hash' && job.params?.piecewiseBlockSize && !(await hashingSettings()).allowMerkle)
+        return fail(new EngineError(MERKLE_OFF, 'InvalidArgument'));
       const timeout = method === 'fs.probe' || method === 'compute.selftest' ? 600_000 : 120_000;
       return ok(await engine.call(method, parsed.data, timeout));
     } catch (err) {

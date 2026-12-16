@@ -26,6 +26,26 @@ const defaultPrefs: Prefs = {
   tourSeen: false,
 };
 
+// Settings -> Hashing & reports (engine settings key "hashing"; main.ts enforces the two switches).
+export interface HashingSettings {
+  algorithms: string[];
+  allowMerkle: boolean;
+  reportMetadata: boolean;
+}
+export const FACTORY_ALGORITHMS = ['sha256', 'sha512', 'md5'];
+export const DEFAULTABLE_ALGORITHMS: [string, string][] = [
+  ['sha256', 'SHA-256'], ['sha512', 'SHA-512'], ['md5', 'MD5'], ['sha1', 'SHA-1'], ['sha3-256', 'SHA3-256'], ['blake3', 'BLAKE3'], ['crc32', 'CRC32'],
+];
+export function hashingSettings(settings: Record<string, unknown>): HashingSettings {
+  const s = (settings.hashing ?? {}) as Partial<HashingSettings>;
+  const chosen = Array.isArray(s.algorithms) ? s.algorithms.filter((k) => DEFAULTABLE_ALGORITHMS.some(([a]) => a === k)) : [];
+  return {
+    algorithms: chosen.length ? chosen : FACTORY_ALGORITHMS,
+    allowMerkle: s.allowMerkle === true,
+    reportMetadata: s.reportMetadata !== false,
+  };
+}
+
 export interface Toast {
   id: number;
   kind: 'success' | 'error' | 'info';

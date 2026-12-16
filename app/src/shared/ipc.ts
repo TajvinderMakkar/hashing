@@ -170,8 +170,40 @@ export const engineMethods = {
 } as const;
 export type EngineMethod = keyof typeof engineMethods;
 
+// File Tools screen (main/filetools).
+export const toolAlgos = ['md5', 'sha1', 'sha256', 'sha384', 'sha512', 'sha3', 'blake3', 'crc32', 'xxh32'] as const;
+export const toolActions = [
+  'hash', 'hmac', 'verify', 'merkle', 'duplicates', 'compare', 'details', 'json', 'report', 'chain', 'chain-verify',
+  'signature', 'entropy', 'archive-list', 'archive-hash', 'archive-verify', 'doc-text', 'doc-meta', 'doc-pages',
+  'image-meta', 'video-meta', 'video-frames',
+] as const;
+const toolOptions = z
+  .object({
+    algorithms: z.array(z.enum(toolAlgos)).min(1).max(9),
+    rounds: z.number().int().min(1).max(1000000),
+    engine: z.enum(['cpu', 'gpu']),
+    hmacAlgorithm: z.enum(toolAlgos),
+    key: text(1024),
+    text: text(16 * 1024 * 1024),
+    full: z.boolean(),
+    metadata: z.boolean(),
+    masterHash: z.boolean(),
+  })
+  .partial()
+  .strict();
+
 // Native (main-process) operations.
 export const nativeOps = {
+  'tools.add': z.object({ paths: z.array(pathStr).min(1).max(100000) }).strict(),
+  'tools.list': z.object({}).strict(),
+  'tools.clear': z.object({}).strict(),
+  'tools.run': z.object({ action: z.enum(toolActions), indexes: z.array(id).min(1).max(200000), options: toolOptions }).strict(),
+  'tools.status': z.object({}).strict(),
+  'tools.cancel': z.object({}).strict(),
+  'tools.text': z.object({ text: text(16 * 1024 * 1024), algorithm: z.enum(toolAlgos), rounds: z.number().int().min(1).max(1000000), key: text(1024).optional() }).strict(),
+  'tools.save': z.object({ kind: z.enum(['csv', 'json', 'pdf', 'html', 'tree', 'chain', 'text']) }).strict(),
+  'tools.trace': z.object({}).strict(),
+  'tools.info': z.object({}).strict(),
   'dialog.open': z.object({ kind: z.enum(['files', 'folder', 'manifest', 'library']), multi: z.boolean().optional(), title: text(200).optional() }).strict(),
   'export.save': z.object({ jobId: id, format: z.enum(['csv', 'json', 'checksum', 'dfxml']), algorithm: algoKey.optional(), suggestedName: text(200) }).strict(),
   'report.pdf': z.object({ jobId: id, suggestedName: text(200) }).strict(),
