@@ -93,15 +93,16 @@ interface NavItem {
   icon: string;
   key: string;
   en: string;
+  feature?: string;
 }
 const PRIMARY_NAV: NavItem[] = [
   { route: 'dashboard', icon: 'dashboard', key: 'nav.dashboard', en: 'Dashboard' },
-  { route: 'new', icon: 'add_circle', key: 'nav.new', en: 'New Hash Job' },
-  { route: 'verify', icon: 'verified_user', key: 'nav.verify', en: 'Verify / Compare' },
+  { route: 'new', icon: 'add_circle', key: 'nav.new', en: 'New Hash Job', feature: 'hash' },
+  { route: 'verify', icon: 'verified_user', key: 'nav.verify', en: 'Verify / Compare', feature: 'verify' },
   { route: 'results', icon: 'assignment_turned_in', key: 'nav.results', en: 'Results View' },
-  { route: 'images', icon: 'photo_library', key: 'nav.images', en: 'Image Analysis' },
-  { route: 'videos', icon: 'video_library', key: 'nav.videos', en: 'Video Analysis' },
-  { route: 'tools', icon: 'construction', key: 'nav.tools', en: 'File Tools' },
+  { route: 'images', icon: 'photo_library', key: 'nav.images', en: 'Image Analysis', feature: 'image' },
+  { route: 'videos', icon: 'video_library', key: 'nav.videos', en: 'Video Analysis', feature: 'video' },
+  { route: 'tools', icon: 'construction', key: 'nav.tools', en: 'File Tools', feature: 'tools' },
 ];
 const SECONDARY_NAV: NavItem[] = [
   { route: 'batch', icon: 'layers', key: 'nav.batch', en: 'Batch Jobs' },
@@ -112,22 +113,34 @@ const SECONDARY_NAV: NavItem[] = [
   { route: 'settings', icon: 'settings', key: 'nav.settings', en: 'Settings' },
 ];
 
-function Sidebar({ active }: { active: string }) {
+function Sidebar({ active, open }: { active: string; open: boolean }) {
   const t = useT();
+  const feats = useApp((s) => s.license?.license?.features);
+  const hasFeat = (f?: string) => !f || !feats || feats.includes('*') || feats.includes(f);
   const link = (n: NavItem, secondary: boolean) => {
     const isActive = active === n.route || (n.route === 'results' && active === 'job');
+    const locked = !hasFeat(n.feature);
     return (
-      <a key={n.route} href={href(n.route)} aria-current={isActive ? 'page' : undefined}
-        className={`flex items-center gap-sm min-h-[44px] px-sm rounded font-label text-label-md ${FV} ${
+      <a key={n.route} href={href(n.route)} aria-current={isActive ? 'page' : undefined} tabIndex={open ? undefined : -1}
+        className={`flex items-center justify-between gap-sm min-h-[44px] px-sm rounded font-label text-label-md whitespace-nowrap transition-colors duration-state-change ${FV} ${
           isActive ? 'bg-primary text-on-primary' : `${secondary ? T2 : T1} ${HOVER}`}`}>
-        <Icon name={n.icon} />
-        <span>{t(n.key, n.en)}</span>
+        <span className="flex items-center gap-sm">
+          <Icon name={n.icon} />
+          <span>{t(n.key, n.en)}</span>
+        </span>
+        {locked && <Icon name="lock" size={16} />}
       </a>
     );
   };
   return (
-    <aside aria-label={t('shell.primaryNav', 'Primary navigation')} className={`hv-surface w-60 shrink-0 bg-light-surface dark:bg-dark-surface border-r ${BO} p-sm flex flex-col gap-xs overflow-y-auto`}>
-      <nav className="flex flex-col gap-xs">
+    <aside
+      aria-label={t('shell.primaryNav', 'Primary navigation')}
+      aria-hidden={!open}
+      className={`hv-surface shrink-0 bg-light-surface dark:bg-dark-surface border-light-outline dark:border-dark-outline overflow-hidden transition-[width,opacity] duration-surface-enter ease-surface-enter ${
+        open ? 'w-60 opacity-100 border-r' : 'w-0 opacity-0 border-r-0 pointer-events-none'
+      }`}
+    >
+      <nav className="w-60 p-sm flex flex-col gap-xs h-full overflow-y-auto overflow-x-hidden">
         {PRIMARY_NAV.map((n) => link(n, false))}
         <div className={`my-xs border-t ${BO}`} />
         {SECONDARY_NAV.map((n) => link(n, true))}
@@ -141,6 +154,7 @@ function StatusBar() {
   const status = useApp((s) => s.engineStatus);
   const info = useApp((s) => s.engineInfo);
   const health = useApp((s) => s.health);
+  const license = useApp((s) => s.license);
   const openssl = info?.libraries.find((l) => l.name === 'OpenSSL');
   const state = status.state === 'ready' && health?.state === 'busy' ? 'busy' : status.state;
   const label = {
@@ -153,6 +167,13 @@ function StatusBar() {
   const color = state === 'failed' ? 'text-error' : state === 'ready' || state === 'busy' ? 'text-success' : 'text-warning';
   const dot = state === 'failed' ? 'bg-error' : state === 'ready' || state === 'busy' ? 'bg-success' : 'bg-warning';
   const gpu = info?.gpu.available ? t('status.gpuOn', 'GPU: {name}', { name: info.gpu.name ?? 'NVIDIA' }) : t('status.gpuOff', 'GPU: Not used');
+  const lic = license?.ok ? license.license : undefined;
+  const licExpiring = lic?.remainingDays != null && lic.remainingDays <= 14;
+  const licLabel = lic
+    ? (lic.expiresAt
+      ? t('status.licensedDays', 'Licensed: {customer} ({days}d left)', { customer: lic.customer, days: lic.remainingDays ?? 0 })
+      : t('status.licensedPerp', 'Licensed: {customer} (Perpetual)', { customer: lic.customer }))
+    : null;
   return (
     <footer className={`hv-surface bg-light-surface dark:bg-dark-surface border-t ${BO} px-md py-xs flex flex-wrap items-center justify-between gap-md font-label text-label-sm ${T2}`}>
       <div className="flex items-center gap-md">
@@ -164,6 +185,11 @@ function StatusBar() {
         <span className="tabular-nums">{t('status.queue', 'Queue: {n}', { n: health ? health.activeJobs.length : 0 })}</span>
       </div>
       <div className="flex items-center gap-md">
+        {licLabel && (
+          <a href={href('settings')} className={`px-xs py-xs rounded-sm border ${licExpiring ? 'border-warning bg-warning-container text-on-warning-container' : `${BO} ${SUBTLE} ${T1}`} ${FV}`}>
+            {licLabel}
+          </a>
+        )}
         <span>{t('status.offline', 'Offline / Local-Only')}</span>
         {openssl && <span className={`px-xs py-xs rounded-sm ${SUBTLE} ${T1} border ${BO}`}>{t('status.crypto', 'Crypto: OpenSSL {v}', { v: openssl.version })}</span>}
       </div>
@@ -268,12 +294,14 @@ export function Shell({ route, children }: { route: string; children: ReactNode 
       <a href="#main-content" onClick={(e) => { e.preventDefault(); document.getElementById('main-content')?.focus(); }}
         className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-sm focus:bg-primary focus:text-on-primary">{t('shell.skip', 'Skip to content')}</a>
       <Header onTour={() => setTour(true)} />
-      <div className="flex-1 flex min-h-0">
-        {prefs.sidebar && <Sidebar active={route} />}
-        <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto outline-none">
-          <div className="p-lg flex flex-col gap-lg max-w-7xl">
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <Sidebar active={route} open={prefs.sidebar} />
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 overflow-y-auto outline-none">
+          <div className="p-lg flex flex-col gap-lg w-full">
             <EngineBanner />
-            {children}
+            <div key={route} className="hv-screen-enter flex flex-col gap-lg">
+              {children}
+            </div>
           </div>
         </main>
       </div>

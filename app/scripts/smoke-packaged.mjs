@@ -7,7 +7,7 @@
 //
 //   node scripts/smoke-packaged.mjs "<path>\HashVault.exe"
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, copyFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, copyFileSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -70,6 +70,28 @@ try {
   check('window loads hv://app/index.html', !!page);
   await page.waitForFunction(() => !!window.hashvault, null, { timeout: 15000 });
   const engine = (m, p = {}) => page.evaluate(([m, p]) => window.hashvault.engine(m, p), [m, p]);
+  const nativeOp = (op, p = {}) => page.evaluate(([op, p]) => window.hashvault.native(op, p), [op, p]);
+
+  // 2b. Verify unlicensed gate blocks jobs, then activate using vendor-private.pem.
+  const preStatus = await nativeOp('license.status');
+  check('starts unlicensed (NO_LICENSE)', preStatus.ok && !preStatus.value.ok && preStatus.value.code === 'NO_LICENSE', preStatus.value?.code);
+  const blocked = await engine('hash.text', { text: 'abc', algorithms: ['sha256'] });
+  check('unlicensed hash.text is blocked', !blocked.ok);
+
+  const req = await nativeOp('license.request');
+  const reqFile = join(work, 'smoke.hvreq');
+  const licFile = join(work, 'smoke.lic');
+  writeFileSync(reqFile, req.value.requestBlob, 'utf8');
+  execFileSync(process.execPath, [
+    resolve(here, '..', '..', 'tools', 'license', 'issue.js'),
+    '--req', reqFile,
+    '--id', 'HV-SMOKE-1',
+    '--customer', 'Smoke Test Lab',
+    '--days', '7',
+    '--out', licFile,
+  ], { cwd: resolve(here, '..', '..'), encoding: 'utf8' });
+  const activated = await nativeOp('license.importText', { text: readFileSync(licFile, 'utf8') });
+  check('activates hardware-bound license in packaged exe', activated.ok && activated.value.ok, activated.value?.code);
 
   // 3. Engine starts from resources\engine with all its DLLs.
   const info = await engine('engine.info');

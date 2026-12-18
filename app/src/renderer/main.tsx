@@ -2,6 +2,7 @@ import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { Shell } from './components/Shell';
+import { ActivationGate } from './components/ActivationGate';
 import { EmptyState } from './components/ui';
 import { useT } from './i18n';
 import { useRoute } from './router';
@@ -72,6 +73,18 @@ function Screen() {
 
 function App() {
   const route = useRoute();
+  const t = useT();
+  const license = useApp((s) => s.license);
+  if (!license) {
+    return (
+      <div className="h-full flex items-center justify-center">
+        <EmptyState icon="verified_user" text={t('app.checkingLicense', 'Checking license…')} />
+      </div>
+    );
+  }
+  if (!license.ok) {
+    return <ActivationGate status={license} />;
+  }
   return (
     <Shell route={route.name}>
       <Screen />

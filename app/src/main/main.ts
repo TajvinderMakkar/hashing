@@ -4,10 +4,12 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  CHANNEL_ENGINE, CHANNEL_EVENT, CHANNEL_NATIVE, CHANNEL_STATUS,
-  engineMethods, nativeOps, type EngineMethod, type IpcResult, type NativeOp,
+  CHANNEL_ENGINE, CHANNEL_EVENT, CHANNEL_LICENSE, CHANNEL_NATIVE, CHANNEL_STATUS,
+  engineMethods, nativeOps, type EngineMethod, type IpcResult, type LicenseStatusInfo, type NativeOp,
 } from '../shared/ipc';
 import { EngineError, EngineHost } from './engine-host';
+import { activateFromText, createActivationRequest, guardLicense, removeInstalledLicense } from './license/license';
+import { activateWithKey, checkOnlineRevocation } from './license/vps';
 import { initLog, log, logFile } from './log';
 import { buildReportHtml, renderPdf } from './report';
 import * as fileTools from './filetools/service';
@@ -164,12 +166,78 @@ function createWindow(): void {
     },
   });
   win.once('ready-to-show', () => win?.show());
+  win.on('focus', () => { void checkAndNotifyLicense(); });
   win.on('closed', () => (win = null));
   void win.loadURL('hv://app/index.html');
 }
 
 function send(channel: string, payload: unknown): void {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+let lastLicenseSig = '';
+
+function checkAndNotifyLicense(): LicenseStatusInfo {
+  const s = guardLicense({ dataDir, appVersion: app.getVersion() });
+  const sig = `${s.ok}:${s.code}:${s.license?.licenseId ?? ''}:${s.license?.remainingDays ?? ''}`;
+  if (sig !== lastLicenseSig) {
+    lastLicenseSig = sig;
+    if (!s.ok) fileTools.cancel();
+    send(CHANNEL_LICENSE, s);
+  }
+  return s;
+}
+
+function requireLicensed(requiredFeature?: string): LicenseStatusInfo {
+  const s = guardLicense({ dataDir, appVersion: app.getVersion(), requiredFeature });
+  if (!s.ok) {
+    if (s.code !== 'FEATURE_LOCKED') checkAndNotifyLicense();
+    throw new EngineError(`${s.message} [${s.code}]`, 'LicenseRequired');
+  }
+  return s;
+}
+
+const UNLICENSED_ENGINE_METHODS = new Set<EngineMethod>(['engine.info', 'engine.health', 'algorithms.list', 'settings.get']);
+const UNLICENSED_NATIVE_OPS = new Set<NativeOp>([
+  'license.status', 'license.request', 'license.exportRequest',
+  'license.activateKey', 'license.importFile', 'license.importText', 'license.clear',
+  'app.info', 'clipboard.write', 'shell.openLogs', 'shell.openLicense',
+]);
+
+function featureForEngine(method: EngineMethod, params: any): string | undefined {
+  if (method === 'hash.text') return 'hash';
+  if (method === 'job.start') {
+    switch (params?.kind) {
+      case 'file_hash':
+      case 'library_import':
+        return 'hash';
+      case 'verify_expected':
+      case 'verify_manifest':
+        return 'verify';
+      case 'compare':
+        return 'compare';
+      case 'image_scan':
+        return 'image';
+      case 'video_scan':
+        return 'video';
+    }
+  }
+  if (method.startsWith('similarity.')) return 'image';
+  if (method.startsWith('video.')) return 'video';
+  return undefined;
+}
+
+function featureForNative(op: NativeOp, params: any): string | undefined {
+  if (op === 'tools.run') {
+    if (params?.action === 'merkle') return 'merkle';
+    if (params?.action === 'compare') return 'compare';
+    return 'tools';
+  }
+  if (op === 'tools.save') return params?.kind === 'pdf' ? 'pdf' : 'export';
+  if (op.startsWith('tools.')) return 'tools';
+  if (op === 'export.save') return 'export';
+  if (op === 'report.pdf') return 'pdf';
+  return undefined;
 }
 
 function trustedSender(e: Electron.IpcMainInvokeEvent): boolean {
@@ -221,15 +289,18 @@ async function handleNative(op: NativeOp, params: any): Promise<unknown> {
       return fileTools.text(params);
     case 'tools.info':
       return fileTools.info();
-    case 'tools.save':
+    case 'tools.save': {
+      const lic = requireLicensed(params?.kind === 'pdf' ? 'pdf' : 'export');
       return fileTools.save(params.kind, {
         registry: reportRegistry,
         printPdf: renderPdf,
+        license: lic.license ? { licenseId: lic.license.licenseId, customer: lic.license.customer, expiresAt: lic.license.expiresAt } : null,
         ask: async (name, ext) => {
           const r = await dialog.showSaveDialog(win!, { defaultPath: name, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
           return r.canceled || !r.filePath ? null : r.filePath;
         },
       });
+    }
     case 'tools.trace': {
       const r = await dialog.showOpenDialog(win!, { properties: ['openFile'], filters: [{ name: 'HashVault report', extensions: ['pdf', 'csv', 'html'] }] });
       return r.canceled || !r.filePaths[0] ? null : fileTools.trace(r.filePaths[0], reportRegistry);
@@ -258,13 +329,15 @@ async function handleNative(op: NativeOp, params: any): Promise<unknown> {
       return written;
     }
     case 'report.pdf': {
+      const lic = requireLicensed('pdf');
       const stamp = await newReport(reportRegistry);
       const r = await dialog.showSaveDialog(win!, {
         defaultPath: stamp.id + '.pdf',
         filters: [{ name: 'PDF', extensions: ['pdf'] }],
       });
       if (r.canceled || !r.filePath) return null;
-      const pdf = await renderPdf(await buildReportHtml(engine, params.jobId, stamp, (await hashingSettings()).reportMetadata), stamp.id);
+      const repLic = lic.license ? { licenseId: lic.license.licenseId, customer: lic.license.customer, expiresAt: lic.license.expiresAt } : undefined;
+      const pdf = await renderPdf(await buildReportHtml(engine, params.jobId, stamp, (await hashingSettings()).reportMetadata, repLic), stamp.id, repLic?.licenseId ?? '');
       await writeFile(r.filePath, pdf);
       await registerReport(engine, params.jobId, stamp, r.filePath, reportRegistry);
       log('info', 'report.pdf', { jobId: params.jobId, path: r.filePath, bytes: pdf.length });
@@ -303,6 +376,54 @@ async function handleNative(op: NativeOp, params: any): Promise<unknown> {
     case 'engine.restart':
       engine.restart();
       return true;
+    case 'license.status':
+      return checkAndNotifyLicense();
+    case 'license.request':
+      return createActivationRequest(app.getVersion());
+    case 'license.activateKey': {
+      const { status } = await activateWithKey(params.key, dataDir, app.getVersion());
+      lastLicenseSig = `${status.ok}:${status.code}:${status.license?.licenseId ?? ''}:${status.license?.remainingDays ?? ''}`;
+      send(CHANNEL_LICENSE, status);
+      log('info', 'license.activate_key', { ok: status.ok, code: status.code, licenseId: status.license?.licenseId });
+      return status;
+    }
+    case 'license.exportRequest': {
+      const req = createActivationRequest(app.getVersion());
+      const r = await dialog.showSaveDialog(win!, {
+        defaultPath: `HashVault-${req.displayId}.hvreq`,
+        filters: [{ name: 'HashVault Activation Request', extensions: ['hvreq', 'txt'] }],
+      });
+      if (r.canceled || !r.filePath) return null;
+      await writeFile(r.filePath, req.requestBlob + '\n', 'utf8');
+      return { path: r.filePath, displayId: req.displayId };
+    }
+    case 'license.importFile': {
+      const r = await dialog.showOpenDialog(win!, {
+        title: 'Select HashVault License File',
+        properties: ['openFile'],
+        filters: [{ name: 'HashVault License', extensions: ['lic', 'json', 'txt'] }, { name: 'All files', extensions: ['*'] }],
+      });
+      if (r.canceled || !r.filePaths[0]) return null;
+      const raw = await readFile(r.filePaths[0], 'utf8');
+      const status = activateFromText(raw, { dataDir, appVersion: app.getVersion() });
+      lastLicenseSig = `${status.ok}:${status.code}:${status.license?.licenseId ?? ''}:${status.license?.remainingDays ?? ''}`;
+      send(CHANNEL_LICENSE, status);
+      log('info', 'license.import_file', { ok: status.ok, code: status.code, licenseId: status.license?.licenseId });
+      return status;
+    }
+    case 'license.importText': {
+      const status = activateFromText(params.text, { dataDir, appVersion: app.getVersion() });
+      lastLicenseSig = `${status.ok}:${status.code}:${status.license?.licenseId ?? ''}:${status.license?.remainingDays ?? ''}`;
+      send(CHANNEL_LICENSE, status);
+      log('info', 'license.import_text', { ok: status.ok, code: status.code, licenseId: status.license?.licenseId });
+      return status;
+    }
+    case 'license.clear': {
+      removeInstalledLicense(dataDir);
+      const status = checkAndNotifyLicense();
+      log('info', 'license.clear', { code: status.code });
+      return status;
+    }
   }
 }
 
@@ -320,9 +441,16 @@ function registerIpc(): void {
       return fail(new EngineError('The request was not valid: ' + parsed.error.issues[0]?.message, 'InvalidArgument'));
     }
     try {
+      const allowWhenLocked = UNLICENSED_ENGINE_METHODS.has(method as EngineMethod)
+        || (method === 'settings.set' && (parsed.data as { key?: string }).key === 'ui');
+      if (!allowWhenLocked) {
+        requireLicensed(featureForEngine(method as EngineMethod, parsed.data));
+      }
       const job = parsed.data as { kind?: string; params?: { piecewiseBlockSize?: number } };
-      if (method === 'job.start' && job.kind === 'file_hash' && job.params?.piecewiseBlockSize && !(await hashingSettings()).allowMerkle)
-        return fail(new EngineError(MERKLE_OFF, 'InvalidArgument'));
+      if (method === 'job.start' && job.kind === 'file_hash' && job.params?.piecewiseBlockSize) {
+        if (!allowWhenLocked) requireLicensed('merkle');
+        if (!(await hashingSettings()).allowMerkle) return fail(new EngineError(MERKLE_OFF, 'InvalidArgument'));
+      }
       const timeout = method === 'fs.probe' || method === 'compute.selftest' ? 600_000 : 120_000;
       return ok(await engine.call(method, parsed.data, timeout));
     } catch (err) {
@@ -342,6 +470,9 @@ function registerIpc(): void {
       return fail(new EngineError('The request was not valid: ' + parsed.error.issues[0]?.message, 'InvalidArgument'));
     }
     try {
+      if (!UNLICENSED_NATIVE_OPS.has(op as NativeOp)) {
+        requireLicensed(featureForNative(op as NativeOp, parsed.data));
+      }
       return ok(await handleNative(op as NativeOp, parsed.data));
     } catch (err) {
       log('error', 'native.failed', { op, error: (err as Error).message });
@@ -367,6 +498,10 @@ app.whenReady().then(() => {
   engine.on('status', (s) => send(CHANNEL_STATUS, s));
   engine.start();
   createWindow();
+  setInterval(() => { checkAndNotifyLicense(); }, 60_000);
+  void checkOnlineRevocation(dataDir, app.getVersion()).then((revoked) => {
+    if (revoked) checkAndNotifyLicense();
+  });
 });
 
 let quitting = false;

@@ -5,6 +5,8 @@ import { cpSync } from 'node:fs';
 
 // pdf.js (document text and metadata in File Tools) is loaded at run time from next to main.cjs.
 cpSync('vendor/pdfjs', 'out/main/pdfjs', { recursive: true });
+// Signed revocation list is bundled inside out/main (protected by ASAR integrity validation).
+cpSync('data/revocations.json', 'out/main/revocations.json');
 
 const common = {
   bundle: true,

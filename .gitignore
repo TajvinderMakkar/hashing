@@ -26,3 +26,11 @@
 
 # Packaging staging
 /build/
+
+# Vendor licensing secrets and issued test files
+/tools/license/vendor-private.pem
+/tools/vps-license-server/vendor-private.pem
+/tools/vps-license-server/data/
+*.lic
+*.hvreq
+

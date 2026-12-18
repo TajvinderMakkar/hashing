@@ -1,5 +1,5 @@
 // Typed access to the engine and to native operations, via the preload bridge.
-import type { EngineEvent, EngineMethod, EngineStatus, HashVaultBridge, NativeOp } from '@shared/ipc';
+import type { EngineEvent, EngineMethod, EngineStatus, HashVaultBridge, LicenseStatusInfo, NativeOp } from '@shared/ipc';
 
 declare global {
   interface Window {
@@ -27,6 +27,7 @@ export async function native<T>(op: NativeOp, params: object = {}): Promise<T> {
 
 export const onEngineEvent = (cb: (e: EngineEvent) => void) => window.hashvault.onEngineEvent(cb);
 export const onEngineStatus = (cb: (s: EngineStatus) => void) => window.hashvault.onEngineStatus(cb);
+export const onLicenseStatus = (cb: (s: LicenseStatusInfo) => void) => window.hashvault.onLicenseStatus(cb);
 export const pathForFile = (f: File) => window.hashvault.pathForFile(f);
 
 export function errorMessage(e: unknown): string {

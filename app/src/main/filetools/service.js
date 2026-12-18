@@ -378,7 +378,7 @@ const csvCell = value => {
 };
 
 // ask(defaultName, extension) -> chosen path or null; printPdf(html) -> Buffer
-async function save(kind, { ask, printPdf, registry }) {
+async function save(kind, { ask, printPdf, registry, license }) {
   if (!last) throw new Error('There is nothing to save yet.');
   if (kind === 'csv' || kind === 'pdf' || kind === 'html') {
     let prepared, algorithms = [];
@@ -388,14 +388,14 @@ async function save(kind, { ask, printPdf, registry }) {
         if (r.error) rows.push([r.name, 'Error', r.error]);
         for (const [k, v] of r.lines || []) rows.push([r.name, k, v]);
       }
-      prepared = await report.prepareCSV({ text: rows.map(r => r.map(csvCell).join(',')).join('\r\n'), fileCount: last.rows.length, algorithms }, registry);
+      prepared = await report.prepareCSV({ text: rows.map(r => r.map(csvCell).join(',')).join('\r\n'), fileCount: last.rows.length, algorithms, license }, registry);
     } else {
       if (!last.report) throw new Error('Make a report first.');
-      prepared = await report.buildReport(last.report, registry);
+      prepared = await report.buildReport({ ...last.report, license }, registry);
     }
     const target = await ask(`${prepared.id}.${kind}`, kind);
     if (!target) return null;
-    if (kind === 'pdf') await fsp.writeFile(target, await printPdf(prepared.html));
+    if (kind === 'pdf') await fsp.writeFile(target, await printPdf(prepared.html, prepared.id, license?.licenseId || ''));
     else await fsp.writeFile(target, kind === 'csv' ? prepared.data : prepared.html, 'utf8');
     const hash = await report.remember(prepared, target, registry);
     return { path: target, id: prepared.id, hash };

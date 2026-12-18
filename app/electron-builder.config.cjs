@@ -29,8 +29,8 @@ module.exports = {
   electronLanguages: ['en-US', 'hi'],
 
   extraResources: [
-    // Optional CUDA helper for File Tools; the CPU is used when it cannot run.
-    { from: join(__dirname, 'native'), to: 'native' },
+    // Native CUDA helper and hardware-ID addon; source stays out of the installer.
+    { from: join(__dirname, 'native'), to: 'native', filter: ['gpu_hash.exe', 'hv_hwid.node'] },
     { from: join(stage, 'engine'), to: 'engine' },
     { from: join(stage, 'licenses'), to: 'licenses' },
     { from: join(stage, 'engine-manifest.json'), to: 'engine-manifest.json' },

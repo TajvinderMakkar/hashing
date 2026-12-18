@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import type { LicenseStatusInfo } from '@shared/ipc';
 import { call, errorMessage, native } from '../api/client';
 import type { Stats } from '../api/types';
+import { formatLicenseDate } from '../components/ActivationGate';
 import { ComputeCard } from '../components/compute';
 import { PageHeader } from '../components/Shell';
 import { Button, Card, Field, INPUT, Modal, T1, T2 } from '../components/ui';
@@ -37,12 +39,14 @@ export function Settings() {
   const setPref = useApp((s) => s.setPref);
   const info = useApp((s) => s.engineInfo);
   const status = useApp((s) => s.engineStatus);
+  const license = useApp((s) => s.license);
   const toast = useApp((s) => s.toast);
   const [name, setName] = useState(typeof settings.examinerName === 'string' ? settings.examinerName : '');
   const [role, setRole] = useState(typeof settings.examinerRole === 'string' ? settings.examinerRole : '');
   const [app, setApp] = useState<AppInfo | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmDeactivate, setConfirmDeactivate] = useState(false);
 
   useEffect(() => {
     setName(typeof settings.examinerName === 'string' ? settings.examinerName : '');
@@ -78,6 +82,25 @@ export function Settings() {
       toast('error', errorMessage(e));
     }
   };
+  const replaceLicense = async () => {
+    try {
+      const next = await native<LicenseStatusInfo | null>('license.importFile');
+      if (!next) return;
+      useApp.setState({ license: next });
+      if (next.ok) toast('success', t('lic.activated', 'License activated. Welcome to HashVault.'));
+      else toast('error', next.message);
+    } catch (e) {
+      toast('error', errorMessage(e));
+    }
+  };
+  const deactivateLicense = async () => {
+    try {
+      const next = await native<LicenseStatusInfo>('license.clear');
+      useApp.setState({ license: next });
+    } catch (e) {
+      toast('error', errorMessage(e));
+    }
+  };
   const hashing = hashingSettings(settings);
   const setHashing = async (change: Partial<HashingSettings>) => {
     // Shown at once, so quick clicks build on each other; put back if the engine refuses it.
@@ -103,6 +126,46 @@ export function Settings() {
       <PageHeader crumbs={[{ label: t('nav.dashboard', 'Dashboard'), href: href('dashboard') }, { label: t('nav.settings', 'Settings') }]}
         title={t('settings.title', 'Settings')} />
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-lg">
+        <Card label={t('lic.cardTitle', 'License & hardware binding')} className="xl:col-span-2">
+          <h2 className={`font-title text-title-lg ${T1}`}>{t('lic.cardTitle', 'License & hardware binding')}</h2>
+          <dl>
+            <Row label={t('lic.licenseId', 'License ID')}>{license?.license?.licenseId ?? '—'}</Row>
+            <Row label={t('lic.customer', 'Licensed to')}>
+              {license?.license?.customer ?? '—'}
+              {license?.license?.organization ? ` (${license.license.organization})` : ''}
+              {license?.license?.email ? ` — ${license.license.email}` : ''}
+            </Row>
+            <Row label={t('lic.plan', 'Plan')}>{license?.license?.plan ?? '—'}</Row>
+            <Row label={t('lic.features', 'Enabled features')}>
+              {license?.license?.features?.includes('*')
+                ? t('lic.allFeatures', 'All features')
+                : (license?.license?.features?.join(', ') || '—')}
+            </Row>
+            <Row label={t('lic.startDate', 'Start date')}>{formatLicenseDate(license?.license?.notBefore ?? license?.license?.issuedAt ?? null, prefs.lang)}</Row>
+            <Row label={t('lic.validity', 'Valid until')}>
+              {license?.license?.expiresAt
+                ? t('lic.validUntilDays', '{date} ({days} days remaining)', {
+                  date: formatLicenseDate(license.license.expiresAt, prefs.lang),
+                  days: license.license.remainingDays ?? 0,
+                })
+                : t('lic.perpetual', 'Perpetual')}
+            </Row>
+            <Row label={t('lic.hwLock', 'Hardware lock')}>
+              {t('lic.hwSummary', 'System SSD + {n} physical adapter(s) verified', { n: license?.macCount ?? 0 })}
+            </Row>
+            <Row label={t('lic.machineId', 'Machine ID')}><code>{license?.machineId ?? '—'}</code></Row>
+          </dl>
+          <div className="flex flex-wrap gap-sm">
+            <Button icon="upload_file" onClick={() => void replaceLicense()}>{t('lic.replace', 'Replace license (.lic)…')}</Button>
+            {license?.machineId && (
+              <Button icon="content_copy" onClick={() => void native('clipboard.write', { text: license.machineId }).then(() => toast('success', t('lic.idCopied', 'Machine ID copied.')))}>
+                {t('lic.copyId', 'Copy ID')}
+              </Button>
+            )}
+            <Button kind="danger" icon="lock_reset" onClick={() => setConfirmDeactivate(true)}>{t('lic.deactivate', 'Remove license')}</Button>
+          </div>
+        </Card>
+
         <Card label={t('settings.examiner', 'Examiner')}>
           <h2 className={`font-title text-title-lg ${T1}`}>{t('settings.examiner', 'Examiner')}</h2>
           <p className={`font-body text-label-md ${T2}`}>{t('settings.examinerHint', 'Recorded as the actor in the audit log and printed on reports. If empty, the Windows account name ({user}) is used.', { user: info?.windowsUser ?? '—' })}</p>
@@ -211,6 +274,15 @@ export function Settings() {
             <Button kind="danger" icon="delete_sweep" onClick={() => { setConfirmClear(false); void clearCache(); }}>{t('settings.clearCache', 'Clear cache')}</Button>
           </>}>
           <p className={`font-body text-body-md ${T2}`}>{t('settings.clearText', 'The next hash of each file will read it in full again. Recorded results and the audit log are kept.')}</p>
+        </Modal>
+      )}
+      {confirmDeactivate && (
+        <Modal title={t('lic.deactivateTitle', 'Remove the active license?')} onClose={() => setConfirmDeactivate(false)}
+          footer={<>
+            <Button kind="ghost" onClick={() => setConfirmDeactivate(false)}>{t('common.cancel', 'Cancel')}</Button>
+            <Button kind="danger" icon="lock_reset" onClick={() => { setConfirmDeactivate(false); void deactivateLicense(); }}>{t('lic.deactivate', 'Remove license')}</Button>
+          </>}>
+          <p className={`font-body text-body-md ${T2}`}>{t('lic.deactivateText', 'HashVault will immediately lock until a valid license file is imported again.')}</p>
         </Modal>
       )}
     </>

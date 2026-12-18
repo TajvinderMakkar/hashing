@@ -213,8 +213,64 @@ export const nativeOps = {
   'shell.openLicense': z.object({ doc: z.enum(['eula', 'thirdParty', 'sourceOffer']) }).strict(),
   'app.info': empty,
   'engine.restart': empty,
+  'license.status': empty,
+  'license.request': empty,
+  'license.exportRequest': empty,
+  'license.activateKey': z.object({ key: z.string().trim().min(4).max(128) }).strict(),
+  'license.importFile': empty,
+  'license.importText': z.object({ text: text(64 * 1024) }).strict(),
+  'license.clear': empty,
 } as const;
 export type NativeOp = keyof typeof nativeOps;
+
+export type LicenseCode =
+  | 'OK'
+  | 'NO_LICENSE'
+  | 'CORRUPT'
+  | 'BAD_SIGNATURE'
+  | 'WRONG_PRODUCT'
+  | 'NOT_YET_VALID'
+  | 'EXPIRED'
+  | 'UPGRADE'
+  | 'REVOKED'
+  | 'REVOCATION_CORRUPT'
+  | 'CLOCK_TAMPERED'
+  | 'SSD_CHANGED'
+  | 'MAC_CHANGED'
+  | 'NATIVE_MISSING'
+  | 'FEATURE_LOCKED';
+
+export interface LicenseDetailsInfo {
+  licenseId: string;
+  customer: string;
+  email?: string;
+  organization?: string;
+  plan: string;
+  issuedAt: string;
+  notBefore: string;
+  expiresAt: string | null;
+  validityDays: number | null;
+  remainingDays: number | null;
+  maxMajor: number;
+  features: string[];
+}
+
+export interface LicenseStatusInfo {
+  ok: boolean;
+  code: LicenseCode;
+  message: string;
+  machineId: string;
+  ssdPresent: boolean;
+  macCount: number;
+  license?: LicenseDetailsInfo;
+}
+
+export interface ActivationRequestInfo {
+  displayId: string;
+  ssdPresent: boolean;
+  macCount: number;
+  requestBlob: string;
+}
 
 export type EngineState = 'starting' | 'ready' | 'busy' | 'restarting' | 'failed';
 export interface EngineStatus {
@@ -238,9 +294,11 @@ export interface HashVaultBridge {
   pathForFile(file: File): string;
   onEngineEvent(cb: (e: EngineEvent) => void): () => void;
   onEngineStatus(cb: (s: EngineStatus) => void): () => void;
+  onLicenseStatus(cb: (s: LicenseStatusInfo) => void): () => void;
 }
 
 export const CHANNEL_ENGINE = 'hv:engine';
 export const CHANNEL_NATIVE = 'hv:native';
 export const CHANNEL_EVENT = 'hv:event';
 export const CHANNEL_STATUS = 'hv:status';
+export const CHANNEL_LICENSE = 'hv:license';

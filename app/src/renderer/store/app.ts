@@ -1,7 +1,7 @@
 // Global app state: preferences, engine status/info/health, cases, live job progress, toasts.
 import { create } from 'zustand';
-import type { EngineStatus } from '@shared/ipc';
-import { call, native, onEngineEvent, onEngineStatus } from '../api/client';
+import type { EngineStatus, LicenseStatusInfo } from '@shared/ipc';
+import { call, native, onEngineEvent, onEngineStatus, onLicenseStatus } from '../api/client';
 import type { Algorithm, Case, EngineHealth, EngineInfo, LiveJob } from '../api/types';
 
 export interface Prefs {
@@ -55,6 +55,7 @@ export interface Toast {
 interface AppState {
   prefs: Prefs;
   prefsLoaded: boolean;
+  license: LicenseStatusInfo | null;
   settings: Record<string, unknown>;
   engineStatus: EngineStatus;
   engineInfo: EngineInfo | null;
@@ -76,6 +77,7 @@ let toastId = 1;
 export const useApp = create<AppState>((set, get) => ({
   prefs: defaultPrefs,
   prefsLoaded: false,
+  license: null,
   settings: {},
   engineStatus: { state: 'starting', restarts: 0 },
   engineInfo: null,
@@ -175,6 +177,14 @@ export function startAppStore(): void {
       });
     }
   });
+  onLicenseStatus((license) => {
+    const prevOk = useApp.getState().license?.ok;
+    useApp.setState({ license });
+    if (license.ok && !prevOk) void useApp.getState().refreshCases();
+  });
+  void native<LicenseStatusInfo>('license.status').then((license) => {
+    useApp.setState({ license });
+  }).catch(() => undefined);
   // The engine may already be ready before this window subscribed.
   void native<{ engineStatus: EngineStatus }>('app.info').then((i) => {
     useApp.setState({ engineStatus: i.engineStatus });

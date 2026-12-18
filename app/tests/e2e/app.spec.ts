@@ -19,6 +19,9 @@ const group8 = (h: string) => h.replace(/(.{8})(?=.)/g, '$1 ');
 let app: ElectronApplication;
 let page: Page;
 let work: string;
+let vpsServer: any;
+let vpsKey: string;
+let vpsLicenseId: string;
 
 async function engine<T>(method: string, params: object = {}): Promise<{ ok: boolean; value?: T; error?: { message: string } }> {
   return page.evaluate(([m, p]) => (window as any).hashvault.engine(m, p), [method, params] as const);
@@ -46,19 +49,90 @@ test.beforeAll(async () => {
   writeFileSync(join(work, 'evidence', 'malware.bin'), 'definitely malicious');
   writeFileSync(join(work, 'badlist.txt'), `${sha256('definitely malicious')}  malware.bin\n`);
   writeFileSync(join(work, 'manifest.sha256'), `${sha256('quarterly report\n')}  evidence/report.txt\n${sha256('gone')}  evidence/deleted.txt\n`);
+
+  const vpsDir = join(root, '..', 'tools', 'vps-license-server');
+  const vpsStore = require(join(vpsDir, 'store.js'));
+  const { createServer } = require(join(vpsDir, 'server.js'));
+  const vpsDb = join(work, 'vps-keys.json');
+  const rec = vpsStore.createKey({ customer: 'E2E Forensic Lab', plan: 'pro', days: 365, licenseId: 'HV-E2E-0001' }, vpsDb);
+  vpsKey = rec.key;
+  vpsLicenseId = rec.licenseId;
+  const privKey = readFileSync(join(root, '..', 'tools', 'license', 'vendor-private.pem'), 'utf8');
+  vpsServer = createServer({ dbFile: vpsDb, privKey, quiet: true });
+  await new Promise<void>((resolve) => vpsServer.listen(0, '127.0.0.1', resolve));
+  const vpsPort = vpsServer.address().port;
+
   app = await electron.launch({
     args: [root],
     cwd: root,
-    env: { ...process.env, HV_DATA_DIR: join(work, 'data'), ELECTRON_ENABLE_LOGGING: '0' },
+    env: {
+      ...process.env,
+      HV_DATA_DIR: join(work, 'data'),
+      HV_LICENSE_SERVER: `http://127.0.0.1:${vpsPort}`,
+      ELECTRON_ENABLE_LOGGING: '0',
+    },
   });
   page = await app.firstWindow();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(page.getByText('Engine Ready', { exact: false })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole('heading', { name: 'License Activation Required' })).toBeVisible({ timeout: 60_000 });
 });
 
 test.afterAll(async () => {
   await app?.close();
+  if (vpsServer) await new Promise<void>((resolve) => vpsServer.close(() => resolve()));
   rmSync(work, { recursive: true, force: true });
+});
+
+test('unlicensed app blocks operations and unlocks with a hardware-bound signed license', async () => {
+  await expect(page.getByText('Status code: NO_LICENSE')).toBeVisible();
+  await expect(page.getByText(/Machine ID: HV-/)).toBeVisible();
+  await shot('00-activation-gate');
+
+  // Main-process IPC must reject hashing and file tools while unlicensed.
+  const blockedEngine = await engine('job.start', { kind: 'file_hash', params: { inputs: [join(work, 'evidence')], algorithms: ['sha256'] } });
+  expect(blockedEngine.ok).toBe(false);
+  const blockedTools: any = await page.evaluate(() => (window as any).hashvault.native('tools.list', {}));
+  expect(blockedTools.ok).toBe(false);
+
+  // Expand Offline Activation section and verify Machine ID, request blob, and bad signature rejection.
+  await page.getByRole('button', { name: /For Offline \/ No-Internet PC/ }).click();
+  await expect(page.getByTestId('machine-id')).toHaveText(/^HV-/);
+  expect(await page.locator('#hv-req-blob').inputValue()).toMatch(/^HVREQ1:/);
+  await page.locator('#hv-lic-paste').fill(JSON.stringify({ payload: { product: 'HashVault', licenseId: 'FAKE' }, sig: 'AAAA' }));
+  await page.getByRole('button', { name: 'Activate License' }).click();
+  await expect(page.getByText(/License signature verification failed/).first()).toBeVisible();
+
+  // Expired signed license must trigger the renewal pop-up dialog with the exact support message.
+  const reqBlob = await page.locator('#hv-req-blob').inputValue();
+  const reqObj = JSON.parse(Buffer.from(reqBlob.slice(7), 'base64').toString('utf8'));
+  const expPayload = {
+    v: 1, product: 'HashVault', licenseId: 'HV-EXP-E2E', customer: 'Expired Buyer',
+    plan: 'pro', issuedAt: '2020-01-01T00:00:00.000Z', notBefore: '2020-01-01T00:00:00.000Z',
+    expiresAt: '2020-01-10T23:59:59.999Z', validityDays: 10, maxMajor: 1,
+    features: ['hash'], hwid: reqObj.hwid, ssdH: reqObj.ssdH, macH: reqObj.macH, epoch: 1,
+  };
+  const { signPayload, sealPortableLicense } = require(join(root, '..', 'tools', 'license', 'lib.js'));
+  const privKey = readFileSync(join(root, '..', 'tools', 'license', 'vendor-private.pem'), 'utf8');
+  const expLic = sealPortableLicense({ payload: expPayload, sig: signPayload(expPayload, privKey) });
+  await page.locator('#hv-lic-paste').fill(JSON.stringify(expLic));
+  await page.getByRole('button', { name: 'Activate License' }).click();
+  const expDialog = page.getByRole('dialog', { name: 'Software License Expired' });
+  await expect(expDialog).toBeVisible();
+  await expect(expDialog.getByText('Your software license has expired. Please contact our support team to renew your license.')).toBeVisible();
+  await expDialog.getByRole('button', { name: 'Renew / Activate License' }).click();
+  await expect(expDialog).toHaveCount(0);
+
+  // Unknown license key must be rejected by the VPS license server.
+  await page.locator('#hv-license-key').fill('HVK-0000-0000-0000-0000');
+  await page.getByRole('button', { name: 'Activate with License Key' }).click();
+  await expect(page.getByText(/License key not found/)).toBeVisible();
+
+  // Activate online using the VPS-issued key (binds SSD + MAC + 365-day validity).
+  await page.locator('#hv-license-key').fill(vpsKey);
+  await page.getByRole('button', { name: 'Activate with License Key' }).click();
+  await expect(page.getByText('Engine Ready', { exact: false })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/Licensed: E2E Forensic Lab/)).toBeVisible();
+  expect(vpsLicenseId).toBe('HV-E2E-0001');
 });
 
 test('first run shows the tour, then the dashboard', async () => {
@@ -321,6 +395,10 @@ test('cases, batch jobs, reports, audit log and settings', async () => {
   await shot('14-audit');
 
   await page.evaluate(() => (location.hash = '#/settings'));
+  await expect(page.getByText('License & hardware binding')).toBeVisible();
+  await expect(page.getByText('HV-E2E-0001')).toBeVisible();
+  await expect(page.getByText('E2E Forensic Lab').first()).toBeVisible();
+  await expect(page.getByText(/\d+ days remaining/)).toBeVisible();
   await page.getByLabel('Name', { exact: true }).fill('Insp. R. Verma');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Insp. R. Verma').first()).toBeVisible();
@@ -452,4 +530,27 @@ test('preferences survive a restart of the window', async () => {
   await expect(page.locator('html')).toHaveClass(/dark/);
   await expect(page.getByRole('dialog')).toHaveCount(0);  // the tour is not shown again
   await page.locator('#theme-select').selectOption('light');
+});
+
+test('collapsing sidebar smoothly expands dashboard to fill full viewport width', async () => {
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await page.evaluate(() => (location.hash = '#/dashboard'));
+  await expect(page.getByRole('heading', { name: 'Integrity Verification Dashboard' })).toBeVisible();
+  const toggle = page.getByRole('button', { name: 'Toggle navigation sidebar' });
+  await toggle.click();
+  await expect.poll(async () => page.evaluate(() => {
+    const aside = document.querySelector('aside')!;
+    const main = document.querySelector('#main-content')!;
+    const mainInner = document.querySelector('#main-content > div')!;
+    const kpiGrid = document.querySelector('section[aria-label]')!;
+    const cw = Math.round(main.clientWidth);
+    return {
+      asideWidth: Math.round(aside.getBoundingClientRect().width),
+      mainGap: Math.abs(cw - Math.round(mainInner.getBoundingClientRect().width)),
+      kpiGap: Math.abs((cw - 48) - Math.round(kpiGrid.getBoundingClientRect().width)),
+      fillsViewport: Math.round(main.getBoundingClientRect().width) === window.innerWidth,
+    };
+  })).toEqual({ asideWidth: 0, mainGap: 0, kpiGap: 0, fillsViewport: true });
+  await toggle.click();
+  await expect.poll(async () => page.evaluate(() => Math.round(document.querySelector('aside')!.getBoundingClientRect().width))).toBe(240);
 });

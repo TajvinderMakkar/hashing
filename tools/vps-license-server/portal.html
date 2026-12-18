@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HashVault — License Admin Portal</title>
+  <style>
+    :root {
+      --bg: #0b111b;
+      --surface: #121a28;
+      --surface2: #182234;
+      --border: #26334a;
+      --text: #e6edf7;
+      --muted: #8fa3bf;
+      --primary: #3b82f6;
+      --primary-h: #2563eb;
+      --ok: #22c55e;
+      --ok-bg: rgba(34, 197, 94, .14);
+      --warn: #f59e0b;
+      --warn-bg: rgba(245, 158, 11, .14);
+      --bad: #ef4444;
+      --bad-bg: rgba(239, 68, 68, .14);
+      --info: #38bdf8;
+      --info-bg: rgba(56, 189, 248, .14);
+      --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.45; }
+    a { color: var(--info); text-decoration: none; }
+    .hidden { display: none !important; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--muted); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--surface2); color: var(--text);
+      font-weight: 600; font-size: 13px; cursor: pointer; transition: .12s;
+    }
+    .btn:hover { border-color: #3f557a; background: #1e2b42; }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-h); border-color: var(--primary-h); }
+    .btn-danger { background: rgba(239,68,68,.16); border-color: rgba(239,68,68,.4); color: #fca5a5; }
+    .btn-danger:hover { background: rgba(239,68,68,.28); }
+    .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+    .input, select, textarea {
+      width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 13px; font-family: inherit; outline: none;
+    }
+    .input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+    .badge {
+      display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+      font-size: 11px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase;
+    }
+    .b-active { background: var(--ok-bg); color: #86efac; }
+    .b-unused { background: var(--info-bg); color: #7dd3fc; }
+    .b-warn { background: var(--warn-bg); color: #fcd34d; }
+    .b-bad { background: var(--bad-bg); color: #fca5a5; }
+    .b-plan { background: rgba(59,130,246,.16); color: #93c5fd; }
+
+    /* Login */
+    .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .login-card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px; }
+    .login-card h1 { margin: 0 0 6px; font-size: 20px; }
+    .err-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--bad-bg); border: 1px solid rgba(239,68,68,.4); color: #fecaca; font-size: 13px; }
+    .ok-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--ok-bg); border: 1px solid rgba(34,197,94,.4); color: #bbf7d0; font-size: 13px; }
+
+    /* Layout */
+    header {
+      position: sticky; top: 0; z-index: 20; background: rgba(18,26,40,.92); backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border); padding: 12px 24px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-icon {
+      width: 36px; height: 36px; border-radius: 9px; background: var(--primary);
+      display: grid; place-items: center; font-weight: 800; color: #fff; font-size: 15px;
+    }
+    .wrap { max-width: 1440px; margin: 0 auto; padding: 22px 24px 48px; display: flex; flex-direction: column; gap: 20px; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .kpi-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .kpi-val { font-size: 26px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    .card-head { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .card-body { padding: 16px 18px; }
+    .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .pill {
+      padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg);
+      color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 980px; }
+    th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: var(--surface2); }
+    tr:hover td { background: rgba(255,255,255,.02); }
+    .actions { display: flex; flex-wrap: wrap; gap: 5px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; }
+    .feat-chip {
+      display: inline-block; padding: 2px 7px; margin: 2px 3px 2px 0; border-radius: 5px;
+      background: var(--bg); border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: #cbd5e1;
+    }
+    .event-row { padding: 8px 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; }
+    .event-row:last-child { border-bottom: 0; }
+
+    /* Modal */
+    .modal-bg {
+      position: fixed; inset: 0; z-index: 50; background: rgba(4,8,15,.72); backdrop-filter: blur(3px);
+      display: flex; align-items: center; justify-content: center; padding: 18px;
+    }
+    .modal {
+      width: 100%; max-width: 560px; max-height: 92vh; overflow-y: auto;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .modal h2 { margin: 0; font-size: 18px; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .row-btns { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 4px; }
+    .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; z-index: 60; padding: 10px 16px; border-radius: 9px;
+      background: var(--surface2); border: 1px solid var(--primary); color: var(--text); font-weight: 600; font-size: 13px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.45);
+    }
+  </style>
+</head>
+<body>
+
+<div id="login-view" class="login-wrap hidden">
+  <form id="login-form" class="login-card">
+    <div class="brand" style="margin-bottom:14px">
+      <div class="brand-icon">HV</div>
+      <div>
+        <div style="font-weight:800;font-size:16px">HashVault License Portal</div>
+        <div class="muted" style="font-size:12px">VPS Admin Dashboard</div>
+      </div>
+    </div>
+    <h1>Admin Sign In</h1>
+    <p class="muted" style="margin:0 0 16px;font-size:13px">Enter your VPS admin portal password to manage license keys, expiry periods, and revocations.</p>
+    <div class="field">
+      <label for="login-pass">Admin Password</label>
+      <input id="login-pass" type="password" class="input" autocomplete="current-password" required autofocus />
+    </div>
+    <div id="login-err" class="err-box hidden"></div>
+    <div style="margin-top:16px">
+      <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center">Sign In</button>
+    </div>
+  </form>
+</div>
+
+<div id="app-view" class="hidden">
+  <header>
+    <div class="brand">
+      <div class="brand-icon">HV</div>
+      <div>
+        <div style="font-weight:800;font-size:16px">HashVault License Portal</div>
+        <div class="muted" style="font-size:12px">
+          Epoch <span id="hdr-epoch">-</span>
+          <span id="hdr-tunnel-wrap" class="hidden"> &middot; Tunnel: <code id="hdr-tunnel" class="mono"></code></span>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <button id="btn-new" class="btn btn-primary">+ New License Key</button>
+      <button id="btn-refresh" class="btn">Refresh</button>
+      <button id="btn-passwd" class="btn">Password</button>
+      <button id="btn-logout" class="btn">Logout</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="kpis" id="kpi-grid"></section>
+
+    <section class="card">
+      <div class="card-head">
+        <div class="filters" id="status-pills">
+          <button class="pill active" data-st="all">All</button>
+          <button class="pill" data-st="active">Active</button>
+          <button class="pill" data-st="unused">Unused</button>
+          <button class="pill" data-st="expiring">Expiring &le;14d</button>
+          <button class="pill" data-st="expired">Expired</button>
+          <button class="pill" data-st="revoked">Revoked</button>
+        </div>
+        <div class="filters" style="min-width:340px">
+          <select id="filter-plan" style="width:140px">
+            <option value="all">All Plans</option>
+            <option value="trial">trial</option>
+            <option value="standard">standard</option>
+            <option value="pro">pro</option>
+            <option value="enterprise">enterprise</option>
+          </select>
+          <input id="search-box" class="input" style="width:240px" placeholder="Search key, ID, customer, machine..." />
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>License Key</th>
+              <th>License ID &amp; Customer</th>
+              <th>Plan &amp; Features</th>
+              <th>Status</th>
+              <th>Created / Activated</th>
+              <th>Time Period &amp; Remaining</th>
+              <th>Bound Hardware (SSD + MAC)</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="keys-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-head"><strong>Plan Tiers &amp; Feature Matrix</strong></div>
+        <div class="card-body" id="plans-box"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><strong>Recent Activity &amp; Security Events</strong></div>
+        <div class="card-body" id="events-box" style="max-height:360px;overflow-y:auto"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Create Key Modal -->
+<div id="modal-create" class="modal-bg hidden">
+  <form id="create-form" class="modal">
+    <h2>Create New License Key</h2>
+    <div class="field">
+      <label for="c-customer">Customer / Buyer Name</label>
+      <input id="c-customer" class="input" placeholder="e.g. Acme Cyber Lab" required />
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <div class="field"><label for="c-email">Email (optional)</label><input id="c-email" type="email" class="input" placeholder="buyer@company.com" /></div>
+      <div class="field"><label for="c-org">Organization (optional)</label><input id="c-org" class="input" placeholder="Company / Lab" /></div>
+    </div>
+    <div class="field">
+      <label for="c-plan">Plan</label>
+      <select id="c-plan">
+        <option value="pro" selected>pro (Full Forensic Suite)</option>
+        <option value="standard">standard (Hash, Verify, Compare, Tools, Export)</option>
+        <option value="trial">trial (Hash, Verify, Tools)</option>
+        <option value="enterprise">enterprise (Full + Enterprise + v2)</option>
+      </select>
+      <div id="c-plan-preview" class="muted" style="font-size:12px;margin-top:4px"></div>
+    </div>
+    <div class="field">
+      <label>Time Period</label>
+      <div class="preset-row" id="c-presets">
+        <button type="button" class="btn btn-sm" data-days="7">7 days</button>
+        <button type="button" class="btn btn-sm" data-days="30">30 days</button>
+        <button type="button" class="btn btn-sm" data-days="90">90 days</button>
+        <button type="button" class="btn btn-sm btn-primary" data-days="365">365 days</button>
+        <button type="button" class="btn btn-sm" data-days="perpetual">Perpetual</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:6px">
+        <div><label style="font-size:11px;color:var(--muted)">Start Date</label><input id="c-start" type="date" class="input" title="License start date" /></div>
+        <div><label style="font-size:11px;color:var(--muted)">Duration (Days)</label><input id="c-days" type="number" min="1" class="input" value="365" placeholder="Days" /></div>
+        <div><label style="font-size:11px;color:var(--muted)">Or Expiry Date</label><input id="c-expires" type="date" class="input" title="Exact expiry date" /></div>
+      </div>
+      <label style="display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-weight:400;color:var(--text)">
+        <input id="c-perp" type="checkbox" /> Perpetual (no expiry date)
+      </label>
+    </div>
+    <div class="field">
+      <label for="c-req">Optional: Offline Buyer Machine Request (HVREQ1:...) to export .lic immediately</label>
+      <textarea id="c-req" rows="2" class="mono" placeholder="Leave blank for normal online License Key (HVK-...)"></textarea>
+    </div>
+    <div id="create-err" class="err-box hidden"></div>
+    <div id="create-res" class="ok-box hidden"></div>
+    <div class="row-btns">
+      <button type="button" class="btn" id="c-close">Close</button>
+      <button type="submit" class="btn btn-primary">Generate Key</button>
+    </div>
+  </form>
+</div>
+
+<!-- Export .lic Modal -->
+<div id="modal-export" class="modal-bg hidden">
+  <form id="export-form" class="modal">
+    <h2>Export Signed .lic File</h2>
+    <p id="ex-info" class="muted" style="margin:0"></p>
+    <div class="field" id="ex-req-wrap">
+      <label for="ex-req">Paste Buyer Machine Request (HVREQ1:...)</label>
+      <textarea id="ex-req" rows="4" class="mono" placeholder="HVREQ1:..."></textarea>
+    </div>
+    <div id="ex-err" class="err-box hidden"></div>
+    <div class="row-btns">
+      <button type="button" class="btn" id="ex-close">Cancel</button>
+      <button type="submit" class="btn btn-primary">Download .lic</button>
+    </div>
+  </form>
+</div>
+
+<!-- Extend Modal -->
+<div id="modal-extend" class="modal-bg hidden">
+  <form id="extend-form" class="modal">
+    <h2>Extend / Change Time Period</h2>
+    <p id="ext-info" class="muted" style="margin:0"></p>
+    <div class="preset-row" id="ext-presets">
+      <button type="button" class="btn btn-sm" data-add="30">+30 days</button>
+      <button type="button" class="btn btn-sm" data-add="90">+90 days</button>
+      <button type="button" class="btn btn-sm" data-add="365">+365 days</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <div class="field"><label for="ext-days">Add Days</label><input id="ext-days" type="number" min="1" class="input" value="365" /></div>
+      <div class="field"><label for="ext-date">Or Set Exact Expiry Date</label><input id="ext-date" type="date" class="input" /></div>
+    </div>
+    <label style="display:inline-flex;align-items:center;gap:6px">
+      <input id="ext-perp" type="checkbox" /> Make Perpetual (no expiry)
+    </label>
+    <div id="ext-err" class="err-box hidden"></div>
+    <div class="row-btns">
+      <button type="button" class="btn" id="ext-close">Cancel</button>
+      <button type="submit" class="btn btn-primary">Save Time Period</button>
+    </div>
+  </form>
+</div>
+
+<!-- Details Modal -->
+<div id="modal-details" class="modal-bg hidden">
+  <div class="modal">
+    <h2>License Details</h2>
+    <pre id="det-pre" class="mono" style="margin:0;white-space:pre-wrap;word-break:break-all;background:var(--bg);padding:12px;border-radius:8px;border:1px solid var(--border);font-size:12px"></pre>
+    <div class="row-btns"><button type="button" class="btn btn-primary" id="det-close">Close</button></div>
+  </div>
+</div>
+
+<!-- Password Modal -->
+<div id="modal-passwd" class="modal-bg hidden">
+  <form id="pw-form" class="modal">
+    <h2>Change Admin Portal Password</h2>
+    <div class="field"><label for="pw-cur">Current Password</label><input id="pw-cur" type="password" class="input" required /></div>
+    <div class="field"><label for="pw-new">New Password (min 6 chars)</label><input id="pw-new" type="password" class="input" minlength="6" required /></div>
+    <div id="pw-err" class="err-box hidden"></div>
+    <div class="row-btns">
+      <button type="button" class="btn" id="pw-close">Cancel</button>
+      <button type="submit" class="btn btn-primary">Update Password</button>
+    </div>
+  </form>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let state = { overview: null, statusFilter: 'all', planFilter: 'all', search: '', exportTarget: null, extendTarget: null };
+
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.add('hidden'), 2800);
+}
+
+async function api(url, method = 'GET', body) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401 && url !== '/api/admin/login') {
+    showLogin();
+    throw new Error('Session expired');
+  }
+  const data = await res.json();
+  if (!res.ok || !data.ok) throw new Error(data.message || ('HTTP ' + res.status));
+  return data;
+}
+
+function downloadLic(fileName, licObj) {
+  const blob = new Blob([JSON.stringify(licObj, null, 2) + '\n'], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function showLogin() {
+  $('app-view').classList.add('hidden');
+  $('login-view').classList.remove('hidden');
+  $('login-pass').focus();
+}
+
+function showApp() {
+  $('login-view').classList.add('hidden');
+  $('app-view').classList.remove('hidden');
+}
+
+function statusBadge(r) {
+  if (r.effectiveStatus === 'revoked') return '<span class="badge b-bad">REVOKED</span>';
+  if (r.effectiveStatus === 'expired') return '<span class="badge b-bad">EXPIRED</span>';
+  if (r.effectiveStatus === 'unused') return '<span class="badge b-unused">UNUSED</span>';
+  if (r.remainingDays !== null && r.remainingDays <= 14) return `<span class="badge b-warn">EXPIRING (${r.remainingDays}d)</span>`;
+  return '<span class="badge b-active">ACTIVE</span>';
+}
+
+function renderOverview() {
+  const o = state.overview;
+  if (!o) return;
+  $('hdr-epoch').textContent = o.epoch;
+  if (o.tunnelUrl) {
+    $('hdr-tunnel').textContent = o.tunnelUrl;
+    $('hdr-tunnel-wrap').classList.remove('hidden');
+  }
+
+  const c = o.counts;
+  $('kpi-grid').innerHTML = [
+    ['Total Keys', c.total, ''],
+    ['Active (Bound)', c.active, '#86efac'],
+    ['Unused', c.unused, '#7dd3fc'],
+    ['Expiring <= 14d', c.expiringSoon, '#fcd34d'],
+    ['Expired', c.expired, '#fca5a5'],
+    ['Revoked', c.revoked, '#fca5a5'],
+  ].map(([l, v, col]) => `<div class="kpi"><div class="kpi-label">${esc(l)}</div><div class="kpi-val"${col ? ` style="color:${col}"` : ''}>${v}</div></div>`).join('');
+
+  $('plans-box').innerHTML = Object.entries(o.plans).map(([plan, feats]) => `
+    <div style="margin-bottom:10px">
+      <span class="badge b-plan">${esc(plan)}</span>
+      <div style="margin-top:4px">${feats.map((f) => `<span class="feat-chip">${esc(f)}</span>`).join('')}</div>
+    </div>`).join('');
+
+  $('events-box').innerHTML = o.events.length
+    ? o.events.map((e) => `<div class="event-row"><div><strong class="mono">${esc(e.type)}</strong> ${e.key ? `<code class="mono">${esc(e.key)}</code>` : ''} ${e.customer ? `&middot; ${esc(e.customer)}` : ''}<div class="muted">${esc(e.detail || '')}</div></div><div class="muted" style="white-space:nowrap">${esc(fmtDate(e.ts))}</div></div>`).join('')
+    : '<div class="muted">No events recorded yet.</div>';
+
+  renderTable();
+  updatePlanPreview();
+}
+
+function renderTable() {
+  const o = state.overview;
+  if (!o) return;
+  const q = state.search.trim().toLowerCase();
+  const filtered = o.keys.filter((r) => {
+    if (state.statusFilter === 'expiring') {
+      if (!(r.effectiveStatus === 'active' && r.remainingDays !== null && r.remainingDays <= 14)) return false;
+    } else if (state.statusFilter !== 'all' && r.effectiveStatus !== state.statusFilter) return false;
+    if (state.planFilter !== 'all' && r.plan !== state.planFilter) return false;
+    if (q) {
+      const hay = `${r.key} ${r.licenseId} ${r.customer} ${r.plan} ${r.bound?.displayId || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    $('keys-tbody').innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center;padding:28px">No matching license keys.</td></tr>';
+    return;
+  }
+
+  $('keys-tbody').innerHTML = filtered.map((r) => {
+    const period = r.perpetual ? 'Perpetual' : r.expiresAt ? `${fmtDate(r.expiresAt)}` : `${r.validityDays} days (on first activation)`;
+    const rem = r.perpetual ? '<span class="muted">No expiry</span>'
+      : r.remainingDays !== null ? `<strong>${r.remainingDays}d left</strong>`
+      : '<span class="muted">Not started</span>';
+    const hw = r.bound
+      ? `<div class="mono" style="font-size:12px">${esc(r.bound.displayId || r.bound.hwid.slice(0, 14))}</div><div class="muted" style="font-size:11.5px">SSD + ${r.bound.macH?.length || 0} MAC(s)</div>`
+      : '<span class="muted">Not bound yet</span>';
+    const feats = (r.features || []).map((f) => `<span class="feat-chip">${esc(f)}</span>`).join('');
+    const revBtn = r.status === 'revoked'
+      ? `<button class="btn btn-sm" data-act="unrevoke" data-key="${esc(r.key)}">Unrevoke</button>`
+      : `<button class="btn btn-sm btn-danger" data-act="revoke" data-key="${esc(r.key)}">Revoke</button>`;
+
+    return `<tr>
+      <td><div class="mono" style="font-weight:700;font-size:12.5px">${esc(r.key)}</div><button class="btn btn-sm" style="margin-top:4px" data-act="copy" data-key="${esc(r.key)}">Copy Key</button></td>
+      <td><div class="mono" style="font-size:12px">${esc(r.licenseId)}</div><div><strong>${esc(r.customer)}</strong></div>${r.organization ? `<div class="muted" style="font-size:11.5px">${esc(r.organization)}</div>` : ''}${r.email ? `<div class="muted" style="font-size:11.5px">${esc(r.email)}</div>` : ''}</td>
+      <td><span class="badge b-plan">${esc(r.plan)}</span><div style="margin-top:4px;max-width:220px">${feats}</div></td>
+      <td>${statusBadge(r)}</td>
+      <td><div>Start: ${esc(fmtDate(r.startDate || r.activatedAt || r.createdAt))}</div><div class="muted" style="font-size:11.5px">Created: ${esc(fmtDate(r.createdAt))}</div></td>
+      <td><div>${esc(period)}</div><div>${rem}</div></td>
+      <td>${hw}</td>
+      <td>
+        <div class="actions">
+          <button class="btn btn-sm" data-act="details" data-key="${esc(r.key)}">Details</button>
+          <button class="btn btn-sm" data-act="export" data-key="${esc(r.key)}">Export .lic</button>
+          <button class="btn btn-sm" data-act="extend" data-key="${esc(r.key)}">Extend</button>
+          ${r.bound ? `<button class="btn btn-sm" data-act="resethw" data-key="${esc(r.key)}">Reset HW</button>` : ''}
+          ${revBtn}
+          <button class="btn btn-sm btn-danger" data-act="delete" data-key="${esc(r.key)}">Del</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function refresh() {
+  state.overview = await api('/api/admin/overview');
+  renderOverview();
+}
+
+function updatePlanPreview() {
+  const plans = state.overview?.plans;
+  if (!plans) return;
+  const p = $('c-plan').value;
+  $('c-plan-preview').textContent = 'Features: ' + (plans[p] || []).join(', ');
+}
+
+// ---- Events ----
+$('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('login-err').classList.add('hidden');
+  try {
+    await api('/api/admin/login', 'POST', { password: $('login-pass').value });
+    $('login-pass').value = '';
+    showApp();
+    await refresh();
+  } catch (err) {
+    $('login-err').textContent = err.message;
+    $('login-err').classList.remove('hidden');
+  }
+});
+
+$('btn-logout').addEventListener('click', async () => {
+  await api('/api/admin/logout', 'POST', {});
+  showLogin();
+});
+
+$('btn-refresh').addEventListener('click', () => refresh().then(() => toast('Refreshed')));
+
+$('status-pills').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-st]');
+  if (!b) return;
+  state.statusFilter = b.dataset.st;
+  for (const x of $('status-pills').querySelectorAll('.pill')) x.classList.toggle('active', x === b);
+  renderTable();
+});
+$('filter-plan').addEventListener('change', (e) => { state.planFilter = e.target.value; renderTable(); });
+$('search-box').addEventListener('input', (e) => { state.search = e.target.value; renderTable(); });
+
+// Create Key Modal
+$('btn-new').addEventListener('click', () => {
+  $('create-err').classList.add('hidden');
+  $('create-res').classList.add('hidden');
+  $('c-customer').value = '';
+  $('c-email').value = '';
+  $('c-org').value = '';
+  $('c-start').value = new Date().toISOString().slice(0, 10);
+  $('c-req').value = '';
+  $('c-expires').value = '';
+  $('c-perp').checked = false;
+  $('c-days').value = '365';
+  updatePlanPreview();
+  $('modal-create').classList.remove('hidden');
+  $('c-customer').focus();
+});
+$('c-close').addEventListener('click', () => $('modal-create').classList.add('hidden'));
+$('c-plan').addEventListener('change', updatePlanPreview);
+$('c-presets').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-days]');
+  if (!b) return;
+  if (b.dataset.days === 'perpetual') {
+    $('c-perp').checked = true;
+    $('c-expires').value = '';
+  } else {
+    $('c-perp').checked = false;
+    $('c-expires').value = '';
+    $('c-days').value = b.dataset.days;
+  }
+});
+$('create-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('create-err').classList.add('hidden');
+  $('create-res').classList.add('hidden');
+  try {
+    const payload = {
+      customer: $('c-customer').value.trim(),
+      email: $('c-email').value.trim(),
+      organization: $('c-org').value.trim(),
+      plan: $('c-plan').value,
+      startDate: $('c-start').value || null,
+      perpetual: $('c-perp').checked,
+      expires: $('c-expires').value || null,
+      days: Number($('c-days').value || 365),
+      requestBlob: $('c-req').value.trim() || null,
+    };
+    const res = await api('/api/admin/keys', 'POST', payload);
+    const rec = res.record;
+    $('create-res').innerHTML = `Created <strong>${esc(rec.licenseId)}</strong> (${esc(rec.plan)})<br>Key: <code class="mono">${esc(rec.key)}</code> <button type="button" class="btn btn-sm" id="res-copy" style="margin-left:6px">Copy Key</button>`;
+    $('create-res').classList.remove('hidden');
+    $('res-copy').onclick = () => navigator.clipboard.writeText(rec.key).then(() => toast('Key copied!'));
+    if (res.license) downloadLic(`${rec.licenseId}.lic`, res.license);
+    await refresh();
+  } catch (err) {
+    $('create-err').textContent = err.message;
+    $('create-err').classList.remove('hidden');
+  }
+});
+
+// Table Row Actions
+$('keys-tbody').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const act = b.dataset.act;
+  const key = b.dataset.key;
+  const rec = state.overview.keys.find((x) => x.key === key);
+  if (!rec) return;
+
+  if (act === 'copy') {
+    await navigator.clipboard.writeText(key);
+    return toast('Copied ' + key);
+  }
+  if (act === 'details') {
+    $('det-pre').textContent = JSON.stringify(rec, null, 2);
+    return $('modal-details').classList.remove('hidden');
+  }
+  if (act === 'export') {
+    if (rec.bound) {
+      try {
+        const res = await api('/api/admin/export', 'POST', { target: key });
+        downloadLic(res.fileName, res.license);
+        toast('Exported ' + res.fileName);
+        await refresh();
+      } catch (err) { alert(err.message); }
+      return;
+    }
+    state.exportTarget = key;
+    $('ex-info').textContent = `Key ${key} (${rec.customer}) is unused. Paste the buyer's Step 1 HVREQ1:... code to bind and download .lic.`;
+    $('ex-req').value = '';
+    $('ex-err').classList.add('hidden');
+    return $('modal-export').classList.remove('hidden');
+  }
+  if (act === 'extend') {
+    state.extendTarget = key;
+    $('ext-info').textContent = `${rec.licenseId} — ${rec.customer}`;
+    $('ext-date').value = '';
+    $('ext-perp').checked = false;
+    $('ext-days').value = '365';
+    $('ext-err').classList.add('hidden');
+    return $('modal-extend').classList.remove('hidden');
+  }
+  if (act === 'resethw') {
+    if (!confirm(`Reset SSD/MAC binding for ${rec.licenseId} (${rec.customer}) so they can activate on a new PC?`)) return;
+    await api('/api/admin/reset-hw', 'POST', { target: key });
+    toast('Hardware binding reset');
+    return refresh();
+  }
+  if (act === 'revoke' || act === 'unrevoke') {
+    if (!confirm(`${act === 'revoke' ? 'Revoke' : 'Unrevoke'} ${rec.licenseId} (${rec.customer})?`)) return;
+    await api('/api/admin/revoke', 'POST', { target: key, unrevoke: act === 'unrevoke' });
+    toast(act === 'revoke' ? 'License revoked' : 'License restored');
+    return refresh();
+  }
+  if (act === 'delete') {
+    if (!confirm(`Permanently delete ${rec.licenseId} (${key})?`)) return;
+    await api('/api/admin/delete', 'POST', { target: key });
+    toast('Key deleted');
+    return refresh();
+  }
+});
+
+$('det-close').addEventListener('click', () => $('modal-details').classList.add('hidden'));
+$('ex-close').addEventListener('click', () => $('modal-export').classList.add('hidden'));
+$('export-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('ex-err').classList.add('hidden');
+  try {
+    const res = await api('/api/admin/export', 'POST', { target: state.exportTarget, requestBlob: $('ex-req').value.trim() });
+    downloadLic(res.fileName, res.license);
+    $('modal-export').classList.add('hidden');
+    toast('Exported ' + res.fileName);
+    await refresh();
+  } catch (err) {
+    $('ex-err').textContent = err.message;
+    $('ex-err').classList.remove('hidden');
+  }
+});
+
+$('ext-close').addEventListener('click', () => $('modal-extend').classList.add('hidden'));
+$('ext-presets').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-add]');
+  if (!b) return;
+  $('ext-perp').checked = false;
+  $('ext-date').value = '';
+  $('ext-days').value = b.dataset.add;
+});
+$('extend-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('ext-err').classList.add('hidden');
+  try {
+    await api('/api/admin/extend', 'POST', {
+      target: state.extendTarget,
+      perpetual: $('ext-perp').checked,
+      expires: $('ext-date').value || null,
+      addDays: Number($('ext-days').value || 365),
+    });
+    $('modal-extend').classList.add('hidden');
+    toast('Time period updated');
+    await refresh();
+  } catch (err) {
+    $('ext-err').textContent = err.message;
+    $('ext-err').classList.remove('hidden');
+  }
+});
+
+$('btn-passwd').addEventListener('click', () => {
+  $('pw-cur').value = '';
+  $('pw-new').value = '';
+  $('pw-err').classList.add('hidden');
+  $('modal-passwd').classList.remove('hidden');
+});
+$('pw-close').addEventListener('click', () => $('modal-passwd').classList.add('hidden'));
+$('pw-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('pw-err').classList.add('hidden');
+  try {
+    await api('/api/admin/password', 'POST', { currentPassword: $('pw-cur').value, newPassword: $('pw-new').value });
+    $('modal-passwd').classList.add('hidden');
+    toast('Password updated');
+  } catch (err) {
+    $('pw-err').textContent = err.message;
+    $('pw-err').classList.remove('hidden');
+  }
+});
+
+(async () => {
+  try {
+    const s = await api('/api/admin/session');
+    if (s.authenticated) {
+      showApp();
+      await refresh();
+    } else {
+      showLogin();
+    }
+  } catch {
+    showLogin();
+  }
+})();
+</script>
+</body>
+</html>

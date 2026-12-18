@@ -17,7 +17,7 @@ interface RecentRow {
 
 function StatCard({ title, icon, iconClass, value, valueClass, children }: { title: string; icon: string; iconClass: string; value: string; valueClass?: string; children: React.ReactNode }) {
   return (
-    <article className={`${SURF} h-full p-lg flex flex-col justify-between gap-sm`}>
+    <article className={`${SURF} h-full p-lg flex flex-col justify-between gap-sm transition-colors duration-state-change`}>
       <header className="flex items-center justify-between gap-sm">
         <h2 className={`font-label text-label-md ${T2}`}>{title}</h2>
         <Icon name={icon} className={iconClass} />
@@ -32,7 +32,7 @@ function StatCard({ title, icon, iconClass, value, valueClass, children }: { tit
 
 function QuickAction({ to, icon, title, text }: { to: string; icon: string; title: string; text: string }) {
   return (
-    <a href={to} className={`${SURF} h-full hover:border-primary p-lg flex items-start gap-md transition-colors duration-state-change ${FV} focus-visible:outline-offset-2`}>
+    <a href={to} className={`${SURF} h-full hover:border-primary hover:shadow-sm hover:-translate-y-px p-lg flex items-start gap-md transition-[border-color,background-color,box-shadow,transform] duration-state-change ${FV} focus-visible:outline-offset-2`}>
       <Icon name={icon} size={28} className="text-primary dark:text-dark-on-surface mt-xs" />
       <div>
         <h3 className={`font-title text-title-lg ${T1}`}>{title}</h3>
@@ -167,7 +167,7 @@ export function Dashboard() {
                 </thead>
                 <tbody className={TBODY}>
                   {(recent ?? []).map(({ job, digest, algo }) => (
-                    <tr key={job.id} className="hover:bg-light-surface-subtle/50 dark:hover:bg-dark-surface-subtle/50">
+                    <tr key={job.id} className="transition-colors duration-state-change hover:bg-light-surface-subtle/50 dark:hover:bg-dark-surface-subtle/50">
                       <td className="px-md py-md">
                         <a href={href('job', job.id)} className={`font-label text-label-md ${T1} hover:underline ${FV} break-all`}>{jobTitle(job, t)}</a>
                         <div className={`font-body text-label-sm ${T2} tabular-nums`}>{formatBytes(job.bytesTotal, loc)} • {utcTime(job.finishedUtc ?? job.startedUtc ?? job.createdUtc)} • {job.displayId}</div>

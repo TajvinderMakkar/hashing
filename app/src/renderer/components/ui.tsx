@@ -53,7 +53,7 @@ export function Button({
       disabled={disabled}
       aria-label={label}
       title={title ?? label}
-      className={`inline-flex items-center justify-center gap-xs min-h-[44px] ${size === 'lg' ? 'px-lg font-label text-label-lg' : 'px-md font-label text-label-md'} rounded transition-colors duration-state-change disabled:opacity-50 disabled:cursor-not-allowed ${btnClass[kind]} ${FV} focus-visible:outline-offset-2 ${className}`}
+      className={`inline-flex items-center justify-center gap-xs min-h-[44px] ${size === 'lg' ? 'px-lg font-label text-label-lg' : 'px-md font-label text-label-md'} rounded transition-[background-color,border-color,color,transform,opacity] duration-state-change active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed ${btnClass[kind]} ${FV} focus-visible:outline-offset-2 ${className}`}
     >
       {icon && <Icon name={icon} size={18} />}
       {children}
@@ -137,7 +137,7 @@ export function CopyButton({ text, label, compact }: { text: string; label?: str
           toast('error', (e as Error).message);
         }
       }}
-      className={`inline-flex items-center gap-xs min-h-[44px] px-sm rounded border ${BO} ${HOVER} font-label text-label-sm ${FV}`}
+      className={`inline-flex items-center gap-xs min-h-[44px] px-sm rounded border ${BO} ${HOVER} font-label text-label-sm transition-colors duration-state-change ${FV}`}
     >
       <Icon name={done ? 'check' : 'content_copy'} size={16} />
       {!compact && <span>{done ? t('common.copied', 'Copied') : t('common.copy', 'Copy')}</span>}
@@ -159,11 +159,11 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
     };
   }, [onClose]);
   return (
-    <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-50 bg-dark-background/60 flex items-center justify-center p-md">
-      <div ref={ref} className={`${SURF} rounded-lg ${wide ? 'max-w-3xl' : 'max-w-lg'} w-full p-lg shadow-lg flex flex-col gap-md max-h-[90vh] overflow-y-auto`}>
+    <div role="dialog" aria-modal="true" aria-label={title} className="hv-backdrop-in fixed inset-0 z-50 bg-dark-background/60 flex items-center justify-center p-md">
+      <div ref={ref} className={`hv-modal-in ${SURF} rounded-lg ${wide ? 'max-w-3xl' : 'max-w-lg'} w-full p-lg shadow-lg flex flex-col gap-md max-h-[90vh] overflow-y-auto`}>
         <div className="flex items-center justify-between gap-md">
           <h2 className={`font-headline text-headline-md ${T1}`}>{title}</h2>
-          <button type="button" aria-label={t('common.close', 'Close')} onClick={onClose} className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded ${HOVER} ${FV}`}>
+          <button type="button" aria-label={t('common.close', 'Close')} onClick={onClose} className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded transition-colors duration-state-change ${HOVER} ${FV}`}>
             <Icon name="close" />
           </button>
         </div>
@@ -231,11 +231,11 @@ export function Toasts() {
   return (
     <div aria-live="polite" className="fixed bottom-12 right-md z-50 flex flex-col gap-sm max-w-md">
       {toasts.map((x) => (
-        <div key={x.id} className={`hv-surface rounded border p-md shadow-lg flex items-start gap-sm ${
+        <div key={x.id} className={`hv-toast-in hv-surface rounded border p-md shadow-lg flex items-start gap-sm ${
           x.kind === 'error' ? 'bg-error-container text-on-error-container border-error' : x.kind === 'success' ? 'bg-success-container text-on-success-container border-success' : 'bg-info-container text-on-info-container border-info'}`}>
           <Icon name={x.kind === 'error' ? 'error' : x.kind === 'success' ? 'check_circle' : 'info'} />
           <p className="font-body text-label-md flex-1">{x.text}</p>
-          <button type="button" aria-label={t('common.close', 'Close')} onClick={() => dismiss(x.id)} className={`min-h-[32px] min-w-[32px] rounded ${FV}`}>
+          <button type="button" aria-label={t('common.close', 'Close')} onClick={() => dismiss(x.id)} className={`min-h-[32px] min-w-[32px] rounded transition-colors duration-state-change ${FV}`}>
             <Icon name="close" size={16} />
           </button>
         </div>
