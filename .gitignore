@@ -34,3 +34,6 @@
 *.lic
 *.hvreq
 
+# Markdown files
+*.md
+
