@@ -1,0 +1,14 @@
+[Unit]
+Description=Cloudflare Tunnel for HashVault License Server
+After=hashvault-license.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/hashvault-license-server
+EnvironmentFile=%h/hashvault-license-server/data/tunnel.env
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

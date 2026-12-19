@@ -11,6 +11,9 @@ Restart=always
 RestartSec=3
 Environment=PORT=4000
 Environment=HOST=0.0.0.0
+Environment=HV_PUBLIC_URL=https://hashintact.tech
+Environment=HV_OWNER_EMAIL=tajvinder2004@gmail.com
+EnvironmentFile=-/home/taj/hashvault-license-server/data/portal.env
 
 [Install]
 WantedBy=multi-user.target

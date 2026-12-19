@@ -1,57 +1,31 @@
-// Admin authentication, scrypt password hashing, signed session cookies, and rate limiting.
+// Google OAuth 2.0 (PKCE), HMAC-signed session cookies, and user session resolution.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DATA_DIR } = require('./store');
+const { DEFAULT_OWNER_EMAIL, DEFAULT_USERS_FILE, getUserByEmail, upsertGoogleLogin } = require('./users');
 
 const DEFAULT_ADMIN_FILE = path.join(DATA_DIR, 'admin.json');
 const SESSION_TTL_MS = 12 * 3600 * 1000;
-const COOKIE_NAME = 'hv_admin';
+const OAUTH_TTL_MS = 10 * 60 * 1000;
+const SESSION_COOKIE = 'hv_session';
+const OAUTH_COOKIE = 'hv_oauth';
 
-function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
-  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return { salt, hash };
-}
-
-function verifyPassword(password, record) {
-  if (!record || !record.salt || !record.hash) return false;
-  const derived = crypto.scryptSync(String(password || ''), record.salt, 64);
-  const stored = Buffer.from(record.hash, 'hex');
-  if (derived.length !== stored.length) return false;
-  return crypto.timingSafeEqual(derived, stored);
-}
-
-function loadOrCreateAdmin(adminFile = DEFAULT_ADMIN_FILE, initialPassword = process.env.HV_ADMIN_PASSWORD || '') {
+function loadOrCreateSecret(adminFile = DEFAULT_ADMIN_FILE) {
   if (fs.existsSync(adminFile)) {
-    return { created: false, password: null, record: JSON.parse(fs.readFileSync(adminFile, 'utf8')) };
+    const rec = JSON.parse(fs.readFileSync(adminFile, 'utf8'));
+    if (rec.sessionSecret) return rec;
+    rec.sessionSecret = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(adminFile, JSON.stringify(rec, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    return rec;
   }
-  const password = initialPassword || crypto.randomBytes(12).toString('base64url');
-  const { salt, hash } = hashPassword(password);
-  const record = {
-    salt,
-    hash,
+  const rec = {
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     createdAt: new Date().toISOString(),
   };
   fs.mkdirSync(path.dirname(adminFile), { recursive: true });
-  fs.writeFileSync(adminFile, JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  return { created: true, password, record };
-}
-
-function setAdminPassword(newPassword, adminFile = DEFAULT_ADMIN_FILE) {
-  const clean = String(newPassword || '');
-  if (clean.length < 6) throw new Error('Password must be at least 6 characters.');
-  const { record } = loadOrCreateAdmin(adminFile, clean);
-  const { salt, hash } = hashPassword(clean);
-  const updated = {
-    ...record,
-    salt,
-    hash,
-    sessionSecret: crypto.randomBytes(32).toString('hex'), // invalidates old sessions
-    updatedAt: new Date().toISOString(),
-  };
-  fs.writeFileSync(adminFile, JSON.stringify(updated, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  return updated;
+  fs.writeFileSync(adminFile, JSON.stringify(rec, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  return rec;
 }
 
 function parseCookies(req) {
@@ -62,118 +36,240 @@ function parseCookies(req) {
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    out[k] = decodeURIComponent(v);
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
   }
   return out;
 }
 
-function signSession(sessionSecret, expMs) {
-  const payload = String(expMs);
-  const sig = crypto.createHmac('sha256', sessionSecret).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
+function signPayload(secret, obj) {
+  const data = Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
+  return `${data}.${sig}`;
 }
 
-function verifySessionToken(token, sessionSecret, nowMs = Date.now()) {
-  if (!token || !sessionSecret) return false;
+function verifySignedPayload(secret, token, nowMs = Date.now()) {
+  if (!token || !secret) return null;
   const parts = String(token).split('.');
-  if (parts.length !== 2) return false;
-  const expMs = Number(parts[0]);
-  if (!Number.isFinite(expMs) || nowMs > expMs) return false;
-  const expected = signSession(sessionSecret, expMs);
-  const a = Buffer.from(token);
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
+  const expected = crypto.createHmac('sha256', secret).update(data).digest('base64url');
+  const a = Buffer.from(sig);
   const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const obj = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+    if (!obj || typeof obj !== 'object') return null;
+    if (!Number.isFinite(obj.exp) || nowMs > obj.exp) return null;
+    return obj;
+  } catch {
+    return null;
+  }
 }
 
-function createAuthManager({ adminFile = DEFAULT_ADMIN_FILE, adminToken = process.env.HV_ADMIN_TOKEN || '' } = {}) {
-  const init = loadOrCreateAdmin(adminFile);
-  if (init.created && init.password) {
-    console.log(`[HashVault Admin] Initialized web portal password: ${init.password}`);
-  }
-  const attempts = new Map();
+function timingEqualStr(a, b) {
+  const ba = Buffer.from(String(a || ''));
+  const bb = Buffer.from(String(b || ''));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
 
-  function clientIp(req) {
-    return String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+function resolveOrigin(req, publicUrl) {
+  if (publicUrl) return String(publicUrl).replace(/\/+$/, '');
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function isHttpsRequest(req, publicUrl) {
+  if (publicUrl && /^https:/i.test(publicUrl)) return true;
+  return String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https');
+}
+
+function formatCookie(req, publicUrl, name, value, maxAgeSec) {
+  const secure = isHttpsRequest(req, publicUrl) ? '; Secure' : '';
+  return `${name}=${encodeURIComponent(value)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`;
+}
+
+async function defaultExchangeGoogleCode({ code, codeVerifier, redirectUri, clientId, clientSecret }) {
+  const params = new URLSearchParams({
+    code,
+    client_id: clientId,
+    client_secret: clientSecret,
+    redirect_uri: redirectUri,
+    grant_type: 'authorization_code',
+    code_verifier: codeVerifier,
+  });
+
+  const tokRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: params.toString(),
+    signal: AbortSignal.timeout(12_000),
+  });
+  const tokJson = await tokRes.json();
+  if (!tokRes.ok || !tokJson.access_token) {
+    throw new Error(tokJson.error_description || tokJson.error || 'Failed to exchange Google OAuth code.');
   }
 
-  function isRateLimited(req, nowMs = Date.now()) {
-    const ip = clientIp(req);
-    const entry = attempts.get(ip);
-    if (!entry) return false;
-    if (nowMs > entry.resetAt) {
-      attempts.delete(ip);
-      return false;
+  const infoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers: { Authorization: `Bearer ${tokJson.access_token}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const profile = await infoRes.json();
+  if (!infoRes.ok || !profile.email) {
+    throw new Error('Could not retrieve verified Google profile.');
+  }
+  if (profile.email_verified === false) {
+    throw new Error('Your Google account email is not verified.');
+  }
+  return {
+    email: profile.email,
+    name: profile.name || profile.email,
+    picture: profile.picture || '',
+    sub: profile.sub || '',
+    email_verified: profile.email_verified !== false,
+  };
+}
+
+function createAuthManager({
+  adminFile = DEFAULT_ADMIN_FILE,
+  usersFile = DEFAULT_USERS_FILE,
+  ownerEmail = DEFAULT_OWNER_EMAIL,
+  adminToken = process.env.HV_ADMIN_TOKEN || '',
+  googleClientId = process.env.GOOGLE_CLIENT_ID || '',
+  googleClientSecret = process.env.GOOGLE_CLIENT_SECRET || '',
+  publicUrl = process.env.HV_PUBLIC_URL || '',
+  exchangeCodeFn = defaultExchangeGoogleCode,
+} = {}) {
+  loadOrCreateSecret(adminFile);
+
+  function secret() {
+    return loadOrCreateSecret(adminFile).sessionSecret;
+  }
+
+  function isGoogleConfigured() {
+    return Boolean(googleClientId && googleClientSecret);
+  }
+
+  function beginGoogleAuth(req) {
+    if (!isGoogleConfigured()) {
+      throw new Error('Google OAuth is not configured on the server (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).');
     }
-    return entry.count >= 8;
+    const state = crypto.randomBytes(24).toString('hex');
+    const codeVerifier = crypto.randomBytes(32).toString('base64url');
+    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+    const redirectUri = `${resolveOrigin(req, publicUrl)}/api/auth/google/callback`;
+
+    const oauthToken = signPayload(secret(), {
+      state,
+      codeVerifier,
+      redirectUri,
+      exp: Date.now() + OAUTH_TTL_MS,
+    });
+    const cookie = formatCookie(req, publicUrl, OAUTH_COOKIE, oauthToken, Math.floor(OAUTH_TTL_MS / 1000));
+
+    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authUrl.searchParams.set('client_id', googleClientId);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('scope', 'openid email profile');
+    authUrl.searchParams.set('state', state);
+    authUrl.searchParams.set('code_challenge', codeChallenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    authUrl.searchParams.set('prompt', 'select_account');
+
+    return { url: authUrl.toString(), cookie };
   }
 
-  function recordFailure(req, nowMs = Date.now()) {
-    const ip = clientIp(req);
-    const entry = attempts.get(ip);
-    if (!entry || nowMs > entry.resetAt) {
-      attempts.set(ip, { count: 1, resetAt: nowMs + 5 * 60_000 });
-    } else {
-      entry.count += 1;
+  async function finishGoogleAuth(req, query) {
+    if (!isGoogleConfigured()) {
+      throw new Error('Google OAuth is not configured on the server.');
     }
+    if (query.error) {
+      throw new Error(query.error === 'access_denied' ? 'Google sign-in was cancelled.' : `Google sign-in error: ${query.error}`);
+    }
+    const code = String(query.code || '');
+    const state = String(query.state || '');
+    if (!code || !state) throw new Error('Missing Google authorization code or state.');
+
+    const cookies = parseCookies(req);
+    const pending = verifySignedPayload(secret(), cookies[OAUTH_COOKIE]);
+    if (!pending || !timingEqualStr(state, pending.state)) {
+      throw new Error('Invalid or expired Google login state. Please try again.');
+    }
+
+    const profile = await exchangeCodeFn({
+      code,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: pending.redirectUri,
+      clientId: googleClientId,
+      clientSecret: googleClientSecret,
+    });
+    if (profile.email_verified === false) {
+      throw new Error('Google email must be verified.');
+    }
+
+    const { user, isNewRequest } = upsertGoogleLogin(profile, { usersFile, ownerEmail });
+    const sessionToken = signPayload(secret(), {
+      email: user.email,
+      exp: Date.now() + SESSION_TTL_MS,
+    });
+
+    return {
+      user,
+      isNewRequest,
+      cookies: [
+        formatCookie(req, publicUrl, SESSION_COOKIE, sessionToken, Math.floor(SESSION_TTL_MS / 1000)),
+        formatCookie(req, publicUrl, OAUTH_COOKIE, '', 0),
+      ],
+    };
   }
 
-  function clearFailures(req) {
-    attempts.delete(clientIp(req));
-  }
-
-  function currentRecord() {
-    return loadOrCreateAdmin(adminFile).record;
-  }
-
-  function isAuthorized(req) {
+  function resolveSession(req) {
     if (adminToken) {
       const auth = req.headers.authorization || '';
-      if (auth === `Bearer ${adminToken}`) return true;
+      if (timingEqualStr(auth, `Bearer ${adminToken}`)) {
+        return {
+          authenticated: true,
+          viaToken: true,
+          user: getUserByEmail(ownerEmail, { usersFile, ownerEmail }),
+        };
+      }
     }
     const cookies = parseCookies(req);
-    const tok = cookies[COOKIE_NAME];
-    return verifySessionToken(tok, currentRecord().sessionSecret);
-  }
-
-  function cookieHeader(req, token, maxAgeSec) {
-    const isHttps = String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
-    return `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${maxAgeSec}${isHttps ? '; Secure' : ''}`;
-  }
-
-  function login(req, password) {
-    if (isRateLimited(req)) {
-      return { ok: false, status: 429, message: 'Too many failed login attempts. Wait 5 minutes.' };
+    const payload = verifySignedPayload(secret(), cookies[SESSION_COOKIE]);
+    if (!payload || !payload.email) {
+      return { authenticated: false, user: null };
     }
-    const rec = currentRecord();
-    if (!verifyPassword(password, rec)) {
-      recordFailure(req);
-      return { ok: false, status: 401, message: 'Invalid admin password.' };
+    const user = getUserByEmail(payload.email, { usersFile, ownerEmail });
+    if (!user) {
+      return { authenticated: false, user: null };
     }
-    clearFailures(req);
-    const token = signSession(rec.sessionSecret, Date.now() + SESSION_TTL_MS);
-    return { ok: true, cookie: cookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)) };
+    return { authenticated: true, viaToken: false, user };
   }
 
-  function logoutCookie(req) {
-    return cookieHeader(req, '', 0);
+  function logoutCookies(req) {
+    return [
+      formatCookie(req, publicUrl, SESSION_COOKIE, '', 0),
+      formatCookie(req, publicUrl, OAUTH_COOKIE, '', 0),
+    ];
   }
 
-  function changePassword(req, currentPassword, nextPassword) {
-    const rec = currentRecord();
-    if (!verifyPassword(currentPassword, rec)) {
-      return { ok: false, status: 401, message: 'Current password is incorrect.' };
-    }
-    const updated = setAdminPassword(nextPassword, adminFile);
-    const token = signSession(updated.sessionSecret, Date.now() + SESSION_TTL_MS);
-    return { ok: true, cookie: cookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)) };
-  }
-
-  return { isAuthorized, login, logoutCookie, changePassword };
+  return {
+    ownerEmail,
+    isGoogleConfigured,
+    beginGoogleAuth,
+    finishGoogleAuth,
+    resolveSession,
+    logoutCookies,
+  };
 }
 
 module.exports = {
   DEFAULT_ADMIN_FILE,
-  loadOrCreateAdmin,
-  setAdminPassword,
+  loadOrCreateSecret,
   createAuthManager,
 };

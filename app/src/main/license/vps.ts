@@ -9,7 +9,7 @@ import {
 } from './license';
 import { captureSnapshot } from './hwid';
 
-export const DEFAULT_LICENSE_SERVER = 'https://outlined-incidents-jackie-ferry.trycloudflare.com';
+export const DEFAULT_LICENSE_SERVER = 'https://hashintact.tech';
 
 export function licenseServerUrl(): string {
   return (process.env.HV_LICENSE_SERVER || DEFAULT_LICENSE_SERVER).replace(/\/+$/, '');

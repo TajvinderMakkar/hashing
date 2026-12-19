@@ -261,101 +261,184 @@ test('all 4 plans enforce distinct feature tiers and VPS exportLicenseFile write
   assert.equal(imported.license.plan, 'pro');
 });
 
-test('Admin Web Portal serves /admin, requires auth cookie, creates/extends/exports/resets/revokes keys', async () => {
+test('Google-only portal enforces owner admin, Approval Submitted, View-Only key+time restriction, and admin promotion', async () => {
   const vpsDb = join(scratch, 'portal-keys.json');
   const eventsFile = join(scratch, 'portal-events.jsonl');
   const adminFile = join(scratch, 'portal-admin.json');
-  const { setAdminPassword } = require(join(repoDir, 'tools', 'vps-license-server', 'auth.js'));
-  setAdminPassword('portal-secret-123', adminFile);
+  const usersFile = join(scratch, 'portal-users.json');
 
-  const srv = createServer({ dbFile: vpsDb, eventsFile, adminFile, privKey, quiet: true });
+  const mockProfiles = {
+    'owner-code': { email: 'tajvinder2004@gmail.com', name: 'Tajvinder', picture: '', sub: 'g-1', email_verified: true },
+    'helper-code': { email: 'helper@example.com', name: 'Helper User', picture: '', sub: 'g-2', email_verified: true },
+  };
+
+  const srv = createServer({
+    dbFile: vpsDb,
+    eventsFile,
+    adminFile,
+    usersFile,
+    googleClientId: 'test-client-id',
+    googleClientSecret: 'test-client-secret',
+    publicUrl: 'https://hashintact.tech',
+    exchangeCodeFn: async ({ code }) => mockProfiles[code],
+    privKey,
+    quiet: true,
+  });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
   const { port } = srv.address();
   const base = `http://127.0.0.1:${port}`;
 
-  try {
-    const pageRes = await fetch(`${base}/admin`);
-    assert.equal(pageRes.status, 200);
-    assert.match(await pageRes.text(), /HashVault License Portal/);
+  async function googleSignIn(code) {
+    const start = await fetch(`${base}/api/auth/google`, { redirect: 'manual' });
+    assert.equal(start.status, 302);
+    const loc = new URL(start.headers.get('location'));
+    const state = loc.searchParams.get('state');
+    const oauthCookie = start.headers.get('set-cookie').split(';')[0];
+    const cb = await fetch(`${base}/api/auth/google/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`, {
+      redirect: 'manual',
+      headers: { Cookie: oauthCookie },
+    });
+    assert.equal(cb.status, 302);
+    const setCookies = cb.headers.getSetCookie ? cb.headers.getSetCookie() : [cb.headers.get('set-cookie')];
+    return setCookies.find((c) => c.startsWith('hv_session=')).split(';')[0];
+  }
 
-    // Unauthenticated overview must return 401
+  try {
+    const pageRes = await fetch(`${base}/`);
+    assert.equal(pageRes.status, 200);
+    const html = await pageRes.text();
+    assert.match(html, /Continue with Google/);
+    assert.match(html, /Approval Submitted/);
+    assert.doesNotMatch(html, /id="login-pass"/);
+
+    // Unauthenticated overview -> 401
     const unauth = await fetch(`${base}/api/admin/overview`);
     assert.equal(unauth.status, 401);
 
-    // Wrong password returns 401
-    const badLogin = await fetch(`${base}/api/admin/login`, {
+    // Password login disabled -> 403 GOOGLE_ONLY
+    const pwAttempt = await fetch(`${base}/api/admin/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: 'wrong' }),
+      body: JSON.stringify({ password: 'any' }),
     });
-    assert.equal(badLogin.status, 401);
+    assert.equal(pwAttempt.status, 403);
+    assert.equal((await pwAttempt.json()).code, 'GOOGLE_ONLY');
 
-    // Correct login issues signed HttpOnly cookie
-    const okLogin = await fetch(`${base}/api/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: 'portal-secret-123' }),
-    });
-    assert.equal(okLogin.status, 200);
-    const cookie = okLogin.headers.get('set-cookie').split(';')[0];
+    // Owner Google login -> auto-approved admin + owner
+    const ownerCookie = await googleSignIn('owner-code');
 
-    // Create key with offline request -> returns key + signed .lic
+    // Create key + export .lic
     const req = licMod.createActivationRequest('0.1.0');
     const created = await fetch(`${base}/api/admin/keys`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
       body: JSON.stringify({ customer: 'Portal Buyer', plan: 'standard', days: 30, requestBlob: req.requestBlob }),
     });
     assert.equal(created.status, 201);
     const createdJson = await created.json();
     assert.equal(createdJson.record.plan, 'standard');
     assert.equal(createdJson.license.v, 2);
-    assert.ok(createdJson.license.ct);
 
-    // Overview lists key + events
-    const ov = await (await fetch(`${base}/api/admin/overview`, { headers: { Cookie: cookie } })).json();
-    assert.equal(ov.counts.active, 1);
-    assert.ok(ov.events.length >= 1);
+    // Helper signs in with Google -> lands on pending ("Approval Submitted")
+    const helperCookie = await googleSignIn('helper-code');
+    const helperSess = await (await fetch(`${base}/api/auth/session`, { headers: { Cookie: helperCookie } })).json();
+    assert.equal(helperSess.user.status, 'pending');
+    const pendingOv = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: helperCookie } });
+    assert.equal(pendingOv.status, 403);
+    assert.equal((await pendingOv.json()).code, 'APPROVAL_PENDING');
 
-    // Extend +30 days, export .lic, reset hardware, revoke, delete
+    // Owner sees pending request and approves as View-Only (entry only)
+    const ownerOv = await (await fetch(`${base}/api/admin/overview`, { headers: { Cookie: ownerCookie } })).json();
+    assert.equal(ownerOv.isOwner, true);
+    assert.ok(ownerOv.users.some((u) => u.email === 'helper@example.com' && u.status === 'pending'));
+
+    const grantView = await fetch(`${base}/api/admin/users/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ email: 'helper@example.com', action: 'approve_viewer' }),
+    });
+    assert.equal(grantView.status, 200);
+
+    // View-Only user sees ONLY key counts + licenseId/plan/status/remaining time (zero raw keys, customers, HWIDs, events, or admin actions)
+    const viewOvRes = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: helperCookie } });
+    assert.equal(viewOvRes.status, 200);
+    const viewOv = await viewOvRes.json();
+    assert.equal(viewOv.role, 'viewer');
+    assert.equal(viewOv.counts.total, 1);
+    assert.equal(viewOv.keys.length, 1);
+    assert.equal(viewOv.keys[0].licenseId, createdJson.record.licenseId);
+    assert.equal(typeof viewOv.keys[0].remainingDays, 'number');
+    assert.equal(viewOv.keys[0].key, undefined);
+    assert.equal(viewOv.keys[0].customer, undefined);
+    assert.equal(viewOv.keys[0].bound, undefined);
+    assert.equal(viewOv.events, undefined);
+    assert.equal(viewOv.users, undefined);
+    assert.equal(viewOv.plans, undefined);
+
+    const viewCreate = await fetch(`${base}/api/admin/keys`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: helperCookie },
+      body: JSON.stringify({ customer: 'Blocked', days: 10 }),
+    });
+    assert.equal(viewCreate.status, 403);
+
+    // Owner grants full Admin access -> helper can now manage keys (still cannot alter owner/users)
+    const grantAdmin = await fetch(`${base}/api/admin/users/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ email: 'helper@example.com', action: 'grant_admin' }),
+    });
+    assert.equal(grantAdmin.status, 200);
+    const helperAdminOv = await (await fetch(`${base}/api/admin/overview`, { headers: { Cookie: helperCookie } })).json();
+    assert.equal(helperAdminOv.role, 'admin');
+    assert.equal(helperAdminOv.keys[0].key, createdJson.record.key);
+    assert.equal((await fetch(`${base}/api/admin/users`, { headers: { Cookie: helperCookie } })).status, 403);
+
+    // Owner extends, exports, resets HW, revokes, deletes key
     const ext = await fetch(`${base}/api/admin/extend`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
       body: JSON.stringify({ target: createdJson.record.key, addDays: 30 }),
     });
-    assert.equal(ext.status, 200);
     assert.equal((await ext.json()).record.validityDays, 60);
 
     const exp = await fetch(`${base}/api/admin/export`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
       body: JSON.stringify({ target: createdJson.record.key }),
     });
-    assert.equal(exp.status, 200);
-    const expJson = await exp.json();
-    assert.equal(expJson.license.v, 2);
-    assert.ok(expJson.license.ct);
+    assert.equal((await exp.json()).license.v, 2);
 
     const rst = await fetch(`${base}/api/admin/reset-hw`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
       body: JSON.stringify({ target: createdJson.record.key }),
     });
     assert.equal((await rst.json()).record.bound, null);
 
     const rev = await fetch(`${base}/api/admin/revoke`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
       body: JSON.stringify({ target: createdJson.record.key }),
     });
     assert.equal((await rev.json()).record.status, 'revoked');
 
     const del = await fetch(`${base}/api/admin/delete`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
       body: JSON.stringify({ target: createdJson.record.key }),
     });
     assert.equal(del.status, 200);
+
+    // Owner revokes helper access -> helper cookie immediately denied (403)
+    await fetch(`${base}/api/admin/users/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ email: 'helper@example.com', action: 'reject' }),
+    });
+    const deniedOv = await fetch(`${base}/api/admin/overview`, { headers: { Cookie: helperCookie } });
+    assert.equal(deniedOv.status, 403);
+    assert.equal((await deniedOv.json()).code, 'ACCESS_DENIED');
   } finally {
     await new Promise((resolve) => srv.close(resolve));
   }

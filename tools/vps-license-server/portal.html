@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>HashVault — License Admin Portal</title>
+  <title>HashVault — License Portal</title>
   <style>
     :root {
       --bg: #0b111b;
@@ -32,24 +32,31 @@
     .mono { font-family: var(--mono); }
     .muted { color: var(--muted); }
     .btn {
-      display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 14px; border-radius: 8px;
       border: 1px solid var(--border); background: var(--surface2); color: var(--text);
-      font-weight: 600; font-size: 13px; cursor: pointer; transition: .12s;
+      font-weight: 600; font-size: 13px; cursor: pointer; transition: .14s ease;
     }
     .btn:hover { border-color: #3f557a; background: #1e2b42; }
     .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
     .btn-primary:hover { background: var(--primary-h); border-color: var(--primary-h); }
+    .btn-ok { background: rgba(34,197,94,.16); border-color: rgba(34,197,94,.42); color: #86efac; }
+    .btn-ok:hover { background: rgba(34,197,94,.28); }
     .btn-danger { background: rgba(239,68,68,.16); border-color: rgba(239,68,68,.4); color: #fca5a5; }
     .btn-danger:hover { background: rgba(239,68,68,.28); }
-    .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+    .btn-google {
+      width: 100%; padding: 12px 16px; border-radius: 10px; background: #fff; color: #1f2937;
+      border: 1px solid #d1d5db; font-weight: 700; font-size: 14px; box-shadow: 0 2px 8px rgba(0,0,0,.25);
+    }
+    .btn-google:hover { background: #f3f4f6; border-color: #9ca3af; color: #111827; }
     .input, select, textarea {
       width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
       background: var(--bg); color: var(--text); font-size: 13px; font-family: inherit; outline: none;
     }
     .input:focus, select:focus, textarea:focus { border-color: var(--primary); }
     .badge {
-      display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-      font-size: 11px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase;
+      display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px;
+      font-size: 11px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; white-space: nowrap;
     }
     .b-active { background: var(--ok-bg); color: #86efac; }
     .b-unused { background: var(--info-bg); color: #7dd3fc; }
@@ -57,14 +64,15 @@
     .b-bad { background: var(--bad-bg); color: #fca5a5; }
     .b-plan { background: rgba(59,130,246,.16); color: #93c5fd; }
 
-    /* Login */
-    .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
-    .login-card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px; }
-    .login-card h1 { margin: 0 0 6px; font-size: 20px; }
-    .err-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--bad-bg); border: 1px solid rgba(239,68,68,.4); color: #fecaca; font-size: 13px; }
-    .ok-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--ok-bg); border: 1px solid rgba(34,197,94,.4); color: #bbf7d0; font-size: 13px; }
+    /* Center Auth / Status Cards */
+    .center-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .auth-card { width: 100%; max-width: 440px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 30px; box-shadow: 0 20px 50px rgba(0,0,0,.45); }
+    .auth-card h1 { margin: 0 0 8px; font-size: 21px; }
+    .err-box { margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: var(--bad-bg); border: 1px solid rgba(239,68,68,.4); color: #fecaca; font-size: 13px; }
+    .ok-box { margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: var(--ok-bg); border: 1px solid rgba(34,197,94,.4); color: #bbf7d0; font-size: 13px; }
+    .warn-box { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: var(--warn-bg); border: 1px solid rgba(245,158,11,.42); color: #fde68a; font-size: 13px; }
 
-    /* Layout */
+    /* Header & User Pill */
     header {
       position: sticky; top: 0; z-index: 20; background: rgba(18,26,40,.92); backdrop-filter: blur(8px);
       border-bottom: 1px solid var(--border); padding: 12px 24px;
@@ -75,6 +83,11 @@
       width: 36px; height: 36px; border-radius: 9px; background: var(--primary);
       display: grid; place-items: center; font-weight: 800; color: #fff; font-size: 15px;
     }
+    .user-pill {
+      display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 6px;
+      border-radius: 999px; background: var(--surface2); border: 1px solid var(--border);
+    }
+    .avatar { width: 26px; height: 26px; border-radius: 999px; object-fit: cover; background: var(--primary); display: grid; place-items: center; font-size: 11px; font-weight: 800; color: #fff; }
     .wrap { max-width: 1440px; margin: 0 auto; padding: 22px 24px 48px; display: flex; flex-direction: column; gap: 20px; }
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
     .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
@@ -92,11 +105,11 @@
     .pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
 
     .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; min-width: 980px; }
-    th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    table { width: 100%; border-collapse: collapse; min-width: 720px; }
+    th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
     th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: var(--surface2); }
     tr:hover td { background: rgba(255,255,255,.02); }
-    .actions { display: flex; flex-wrap: wrap; gap: 5px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; }
     .feat-chip {
@@ -130,51 +143,135 @@
 </head>
 <body>
 
-<div id="login-view" class="login-wrap hidden">
-  <form id="login-form" class="login-card">
-    <div class="brand" style="margin-bottom:14px">
+<!-- 1. Google-Only Sign In View -->
+<div id="login-view" class="center-wrap hidden">
+  <div class="auth-card">
+    <div class="brand" style="margin-bottom:18px">
       <div class="brand-icon">HV</div>
       <div>
         <div style="font-weight:800;font-size:16px">HashVault License Portal</div>
-        <div class="muted" style="font-size:12px">VPS Admin Dashboard</div>
+        <div class="muted" style="font-size:12px">hashintact.tech</div>
       </div>
     </div>
-    <h1>Admin Sign In</h1>
-    <p class="muted" style="margin:0 0 16px;font-size:13px">Enter your VPS admin portal password to manage license keys, expiry periods, and revocations.</p>
-    <div class="field">
-      <label for="login-pass">Admin Password</label>
-      <input id="login-pass" type="password" class="input" autocomplete="current-password" required autofocus />
+    <h1>Sign in with Google</h1>
+    <p class="muted" style="margin:0 0 18px;font-size:13px">
+      Only Google Sign-In is enabled on this portal. New accounts require approval from the portal owner before entry.
+    </p>
+    <a id="btn-google" href="/api/auth/google" class="btn btn-google">
+      <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+      </svg>
+      <span>Continue with Google</span>
+    </a>
+    <div id="oauth-not-ready" class="warn-box hidden">
+      Google OAuth is not configured on the server yet. Set <code class="mono">GOOGLE_CLIENT_ID</code> and <code class="mono">GOOGLE_CLIENT_SECRET</code>.
     </div>
     <div id="login-err" class="err-box hidden"></div>
-    <div style="margin-top:16px">
-      <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center">Sign In</button>
-    </div>
-  </form>
+  </div>
 </div>
 
+<!-- 2. Pending Approval View -->
+<div id="pending-view" class="center-wrap hidden">
+  <div class="auth-card">
+    <div class="brand" style="margin-bottom:16px">
+      <div class="brand-icon">HV</div>
+      <div>
+        <div style="font-weight:800;font-size:16px">HashVault License Portal</div>
+        <div class="muted" style="font-size:12px" id="pend-email">-</div>
+      </div>
+    </div>
+    <span class="badge b-warn" style="margin-bottom:10px">Approval Submitted</span>
+    <h1>Approval Submitted</h1>
+    <p class="muted" style="margin:0 0 14px;font-size:13.5px">
+      Your login request has been sent to the admin (<span class="mono">tajvinder2004@gmail.com</span>). You will be able to access the portal once your request is approved.
+    </p>
+    <div class="warn-box" style="margin-top:0">
+      Signed in as <strong id="pend-name">-</strong> (<span class="mono" id="pend-email-2">-</span>). This page checks automatically every few seconds.
+    </div>
+    <div style="display:flex;gap:10px;margin-top:18px">
+      <button id="btn-check-status" type="button" class="btn btn-primary" style="flex:1">Check Approval Status</button>
+      <button id="btn-pend-logout" type="button" class="btn">Sign Out</button>
+    </div>
+  </div>
+</div>
+
+<!-- 3. Denied / Revoked View -->
+<div id="denied-view" class="center-wrap hidden">
+  <div class="auth-card">
+    <div class="brand" style="margin-bottom:16px">
+      <div class="brand-icon">HV</div>
+      <div>
+        <div style="font-weight:800;font-size:16px">HashVault License Portal</div>
+        <div class="muted" style="font-size:12px" id="den-email">-</div>
+      </div>
+    </div>
+    <span class="badge b-bad" style="margin-bottom:10px">Access Denied</span>
+    <h1>Access Not Permitted</h1>
+    <p class="muted" style="margin:0 0 18px;font-size:13.5px">
+      Your portal access request was denied or revoked by the owner. Contact the owner if you believe this is a mistake.
+    </p>
+    <button id="btn-den-logout" type="button" class="btn" style="width:100%">Sign Out &amp; Switch Account</button>
+  </div>
+</div>
+
+<!-- 4. Portal App View (Strict View-Only OR Full Admin) -->
 <div id="app-view" class="hidden">
   <header>
     <div class="brand">
       <div class="brand-icon">HV</div>
       <div>
         <div style="font-weight:800;font-size:16px">HashVault License Portal</div>
-        <div class="muted" style="font-size:12px">
-          Epoch <span id="hdr-epoch">-</span>
-          <span id="hdr-tunnel-wrap" class="hidden"> &middot; Tunnel: <code id="hdr-tunnel" class="mono"></code></span>
+        <div class="muted" style="font-size:12px" id="hdr-sub">
+          <span id="hdr-role-note">Overview</span>
+          <span id="hdr-epoch-wrap" class="hidden"> &middot; Epoch <span id="hdr-epoch">-</span></span>
+          <span id="hdr-tunnel-wrap" class="hidden"> &middot; <code id="hdr-tunnel" class="mono"></code></span>
         </div>
       </div>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-      <button id="btn-new" class="btn btn-primary">+ New License Key</button>
+      <div class="user-pill">
+        <span id="hdr-avatar" class="avatar">U</span>
+        <span style="font-size:12.5px;font-weight:600" id="hdr-user-name">-</span>
+        <span id="hdr-user-badge" class="badge b-unused">VIEW ONLY</span>
+      </div>
+      <button id="btn-new" class="btn btn-primary hidden">+ New License Key</button>
       <button id="btn-refresh" class="btn">Refresh</button>
-      <button id="btn-passwd" class="btn">Password</button>
-      <button id="btn-logout" class="btn">Logout</button>
+      <button id="btn-logout" class="btn">Sign Out</button>
     </div>
   </header>
 
   <main class="wrap">
     <section class="kpis" id="kpi-grid"></section>
 
+    <!-- Owner-Only Access Requests & Role Management -->
+    <section id="users-card" class="card hidden">
+      <div class="card-head">
+        <div>
+          <strong>Access Requests &amp; Team Permissions</strong>
+          <span id="pending-count-badge" class="badge b-warn hidden" style="margin-left:8px">0 PENDING</span>
+        </div>
+        <span class="muted" style="font-size:12px">Entry users can ONLY see key count &amp; remaining time until granted Admin access</span>
+      </div>
+      <div class="table-wrap">
+        <table style="min-width:680px">
+          <thead>
+            <tr>
+              <th>Google Account</th>
+              <th>Access Status</th>
+              <th>Permission Level</th>
+              <th>Requested / Last Login</th>
+              <th>Controls</th>
+            </tr>
+          </thead>
+          <tbody id="users-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Keys Overview Table (Viewer sees strictly Key ID, Plan, Status, Dates & Remaining Time; Admin sees all) -->
     <section class="card">
       <div class="card-head">
         <div class="filters" id="status-pills">
@@ -185,7 +282,7 @@
           <button class="pill" data-st="expired">Expired</button>
           <button class="pill" data-st="revoked">Revoked</button>
         </div>
-        <div class="filters" style="min-width:340px">
+        <div class="filters">
           <select id="filter-plan" style="width:140px">
             <option value="all">All Plans</option>
             <option value="trial">trial</option>
@@ -193,29 +290,19 @@
             <option value="pro">pro</option>
             <option value="enterprise">enterprise</option>
           </select>
-          <input id="search-box" class="input" style="width:240px" placeholder="Search key, ID, customer, machine..." />
+          <input id="search-box" class="input" style="width:230px" placeholder="Search..." />
         </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr>
-              <th>License Key</th>
-              <th>License ID &amp; Customer</th>
-              <th>Plan &amp; Features</th>
-              <th>Status</th>
-              <th>Created / Activated</th>
-              <th>Time Period &amp; Remaining</th>
-              <th>Bound Hardware (SSD + MAC)</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
+          <thead id="keys-thead"></thead>
           <tbody id="keys-tbody"></tbody>
         </table>
       </div>
     </section>
 
-    <section class="grid-2">
+    <!-- Admin-Only Lower Panels -->
+    <section id="admin-panels" class="grid-2 hidden">
       <div class="card">
         <div class="card-head"><strong>Plan Tiers &amp; Feature Matrix</strong></div>
         <div class="card-body" id="plans-box"></div>
@@ -228,7 +315,7 @@
   </main>
 </div>
 
-<!-- Create Key Modal -->
+<!-- Admin-Only Modals -->
 <div id="modal-create" class="modal-bg hidden">
   <form id="create-form" class="modal">
     <h2>Create New License Key</h2>
@@ -281,7 +368,6 @@
   </form>
 </div>
 
-<!-- Export .lic Modal -->
 <div id="modal-export" class="modal-bg hidden">
   <form id="export-form" class="modal">
     <h2>Export Signed .lic File</h2>
@@ -298,7 +384,6 @@
   </form>
 </div>
 
-<!-- Extend Modal -->
 <div id="modal-extend" class="modal-bg hidden">
   <form id="extend-form" class="modal">
     <h2>Extend / Change Time Period</h2>
@@ -323,7 +408,6 @@
   </form>
 </div>
 
-<!-- Details Modal -->
 <div id="modal-details" class="modal-bg hidden">
   <div class="modal">
     <h2>License Details</h2>
@@ -332,26 +416,12 @@
   </div>
 </div>
 
-<!-- Password Modal -->
-<div id="modal-passwd" class="modal-bg hidden">
-  <form id="pw-form" class="modal">
-    <h2>Change Admin Portal Password</h2>
-    <div class="field"><label for="pw-cur">Current Password</label><input id="pw-cur" type="password" class="input" required /></div>
-    <div class="field"><label for="pw-new">New Password (min 6 chars)</label><input id="pw-new" type="password" class="input" minlength="6" required /></div>
-    <div id="pw-err" class="err-box hidden"></div>
-    <div class="row-btns">
-      <button type="button" class="btn" id="pw-close">Cancel</button>
-      <button type="submit" class="btn btn-primary">Update Password</button>
-    </div>
-  </form>
-</div>
-
 <div id="toast" class="toast hidden"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let state = { overview: null, statusFilter: 'all', planFilter: 'all', search: '', exportTarget: null, extendTarget: null };
+let state = { session: null, overview: null, statusFilter: 'all', planFilter: 'all', search: '', exportTarget: null, extendTarget: null, pollTimer: null };
 
 function toast(msg) {
   const el = $('toast');
@@ -361,17 +431,32 @@ function toast(msg) {
   toast._t = setTimeout(() => el.classList.add('hidden'), 2800);
 }
 
+function stopPoll() {
+  if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+}
+
+function hideAllViews() {
+  $('login-view').classList.add('hidden');
+  $('pending-view').classList.add('hidden');
+  $('denied-view').classList.add('hidden');
+  $('app-view').classList.add('hidden');
+}
+
 async function api(url, method = 'GET', body) {
   const res = await fetch(url, {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && url !== '/api/admin/login') {
-    showLogin();
-    throw new Error('Session expired');
-  }
   const data = await res.json();
+  if (res.status === 401) {
+    showLogin();
+    throw new Error(data.message || 'Sign in required');
+  }
+  if (res.status === 403 && (data.code === 'APPROVAL_PENDING' || data.code === 'ACCESS_DENIED')) {
+    await boot();
+    throw new Error(data.message);
+  }
   if (!res.ok || !data.ok) throw new Error(data.message || ('HTTP ' + res.status));
   return data;
 }
@@ -393,15 +478,56 @@ function fmtDate(iso) {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-function showLogin() {
-  $('app-view').classList.add('hidden');
+function showLogin(errMsg = '') {
+  stopPoll();
+  hideAllViews();
   $('login-view').classList.remove('hidden');
-  $('login-pass').focus();
+  if (errMsg) {
+    $('login-err').textContent = errMsg;
+    $('login-err').classList.remove('hidden');
+  } else {
+    $('login-err').classList.add('hidden');
+  }
 }
 
-function showApp() {
-  $('login-view').classList.add('hidden');
+function showPending(user) {
+  hideAllViews();
+  $('pend-email').textContent = user.email;
+  $('pend-email-2').textContent = user.email;
+  $('pend-name').textContent = user.name || user.email;
+  $('pending-view').classList.remove('hidden');
+  stopPoll();
+  state.pollTimer = setInterval(() => { boot(true); }, 6000);
+}
+
+function showDenied(user) {
+  stopPoll();
+  hideAllViews();
+  $('den-email').textContent = user.email;
+  $('denied-view').classList.remove('hidden');
+}
+
+function showApp(user) {
+  stopPoll();
+  hideAllViews();
   $('app-view').classList.remove('hidden');
+  $('hdr-user-name').textContent = user.name || user.email;
+  if (user.picture) {
+    $('hdr-avatar').innerHTML = `<img src="${esc(user.picture)}" alt="" style="width:100%;height:100%;border-radius:999px;object-fit:cover" />`;
+  } else {
+    $('hdr-avatar').textContent = (user.name || user.email || 'U').slice(0, 1).toUpperCase();
+  }
+  const badge = $('hdr-user-badge');
+  if (user.isOwner) {
+    badge.className = 'badge b-active';
+    badge.textContent = 'OWNER · ADMIN';
+  } else if (user.role === 'admin') {
+    badge.className = 'badge b-active';
+    badge.textContent = 'ADMIN';
+  } else {
+    badge.className = 'badge b-unused';
+    badge.textContent = 'VIEW ONLY';
+  }
 }
 
 function statusBadge(r) {
@@ -412,65 +538,174 @@ function statusBadge(r) {
   return '<span class="badge b-active">ACTIVE</span>';
 }
 
+function renderUsers(users) {
+  const pendingCount = users.filter((u) => u.status === 'pending').length;
+  const pBadge = $('pending-count-badge');
+  if (pendingCount > 0) {
+    pBadge.textContent = `${pendingCount} PENDING`;
+    pBadge.classList.remove('hidden');
+  } else {
+    pBadge.classList.add('hidden');
+  }
+
+  $('users-tbody').innerHTML = users.map((u) => {
+    const stBadge = u.status === 'approved' ? '<span class="badge b-active">Approved</span>'
+      : u.status === 'pending' ? '<span class="badge b-warn">Pending Approval</span>'
+      : '<span class="badge b-bad">Denied / Revoked</span>';
+    const roleBadge = u.isOwner ? '<span class="badge b-plan">Owner (Full Admin)</span>'
+      : u.status !== 'approved' ? '<span class="muted">No entry</span>'
+      : u.role === 'admin' ? '<span class="badge b-active">Admin Access</span>'
+      : '<span class="badge b-unused">View Only (Keys &amp; Time)</span>';
+
+    let btns = '';
+    if (u.isOwner) {
+      btns = '<span class="muted" style="font-size:12px">Primary Owner</span>';
+    } else if (u.status === 'pending') {
+      btns = `
+        <button class="btn btn-sm btn-ok" data-uact="approve_viewer" data-email="${esc(u.email)}">Approve (View-Only)</button>
+        <button class="btn btn-sm btn-primary" data-uact="grant_admin" data-email="${esc(u.email)}">Grant Admin</button>
+        <button class="btn btn-sm btn-danger" data-uact="reject" data-email="${esc(u.email)}">Deny</button>`;
+    } else if (u.status === 'approved' && u.role === 'viewer') {
+      btns = `
+        <button class="btn btn-sm btn-primary" data-uact="grant_admin" data-email="${esc(u.email)}">Grant Admin Access</button>
+        <button class="btn btn-sm btn-danger" data-uact="reject" data-email="${esc(u.email)}">Revoke Entry</button>`;
+    } else if (u.status === 'approved' && u.role === 'admin') {
+      btns = `
+        <button class="btn btn-sm" data-uact="revoke_admin" data-email="${esc(u.email)}">Remove Admin (View-Only)</button>
+        <button class="btn btn-sm btn-danger" data-uact="reject" data-email="${esc(u.email)}">Revoke Entry</button>`;
+    } else {
+      btns = `
+        <button class="btn btn-sm btn-ok" data-uact="approve_viewer" data-email="${esc(u.email)}">Allow View-Only</button>
+        <button class="btn btn-sm btn-primary" data-uact="grant_admin" data-email="${esc(u.email)}">Grant Admin</button>
+        <button class="btn btn-sm" data-uact="remove" data-email="${esc(u.email)}">Remove</button>`;
+    }
+
+    return `<tr>
+      <td>
+        <div style="font-weight:700">${esc(u.name || u.email)}</div>
+        <div class="mono muted" style="font-size:12px">${esc(u.email)}</div>
+      </td>
+      <td>${stBadge}</td>
+      <td>${roleBadge}</td>
+      <td>
+        <div style="font-size:12px">Last login: ${esc(fmtDate(u.lastLoginAt))}</div>
+        <div class="muted" style="font-size:11.5px">Requested: ${esc(fmtDate(u.requestedAt))}</div>
+      </td>
+      <td><div class="actions">${btns}</div></td>
+    </tr>`;
+  }).join('');
+}
+
 function renderOverview() {
   const o = state.overview;
   if (!o) return;
-  $('hdr-epoch').textContent = o.epoch;
-  if (o.tunnelUrl) {
-    $('hdr-tunnel').textContent = o.tunnelUrl;
-    $('hdr-tunnel-wrap').classList.remove('hidden');
+  const isAdmin = o.role === 'admin' || o.isOwner;
+
+  // Enforce UI visibility strictly by role
+  $('btn-new').classList.toggle('hidden', !isAdmin);
+  $('admin-panels').classList.toggle('hidden', !isAdmin);
+  $('users-card').classList.toggle('hidden', !o.isOwner);
+  $('hdr-epoch-wrap').classList.toggle('hidden', !isAdmin);
+  $('hdr-tunnel-wrap').classList.toggle('hidden', !(isAdmin && o.tunnelUrl));
+  $('hdr-role-note').textContent = isAdmin ? 'Admin Access' : 'View-Only (Issued Keys & Remaining Time)';
+
+  if (isAdmin) {
+    $('hdr-epoch').textContent = o.epoch ?? '-';
+    if (o.tunnelUrl) $('hdr-tunnel').textContent = o.tunnelUrl;
   }
 
   const c = o.counts;
   $('kpi-grid').innerHTML = [
-    ['Total Keys', c.total, ''],
-    ['Active (Bound)', c.active, '#86efac'],
+    ['Total Keys Issued', c.total, ''],
+    ['Active', c.active, '#86efac'],
     ['Unused', c.unused, '#7dd3fc'],
     ['Expiring <= 14d', c.expiringSoon, '#fcd34d'],
     ['Expired', c.expired, '#fca5a5'],
     ['Revoked', c.revoked, '#fca5a5'],
   ].map(([l, v, col]) => `<div class="kpi"><div class="kpi-label">${esc(l)}</div><div class="kpi-val"${col ? ` style="color:${col}"` : ''}>${v}</div></div>`).join('');
 
-  $('plans-box').innerHTML = Object.entries(o.plans).map(([plan, feats]) => `
-    <div style="margin-bottom:10px">
-      <span class="badge b-plan">${esc(plan)}</span>
-      <div style="margin-top:4px">${feats.map((f) => `<span class="feat-chip">${esc(f)}</span>`).join('')}</div>
-    </div>`).join('');
+  if (isAdmin) {
+    $('plans-box').innerHTML = Object.entries(o.plans || {}).map(([plan, feats]) => `
+      <div style="margin-bottom:10px">
+        <span class="badge b-plan">${esc(plan)}</span>
+        <div style="margin-top:4px">${feats.map((f) => `<span class="feat-chip">${esc(f)}</span>`).join('')}</div>
+      </div>`).join('');
 
-  $('events-box').innerHTML = o.events.length
-    ? o.events.map((e) => `<div class="event-row"><div><strong class="mono">${esc(e.type)}</strong> ${e.key ? `<code class="mono">${esc(e.key)}</code>` : ''} ${e.customer ? `&middot; ${esc(e.customer)}` : ''}<div class="muted">${esc(e.detail || '')}</div></div><div class="muted" style="white-space:nowrap">${esc(fmtDate(e.ts))}</div></div>`).join('')
-    : '<div class="muted">No events recorded yet.</div>';
+    $('events-box').innerHTML = (o.events || []).length
+      ? o.events.map((e) => `<div class="event-row"><div><strong class="mono">${esc(e.type)}</strong> ${e.key ? `<code class="mono">${esc(e.key)}</code>` : ''} ${e.customer ? `&middot; ${esc(e.customer)}` : ''}<div class="muted">${esc(e.detail || '')}</div></div><div class="muted" style="white-space:nowrap">${esc(fmtDate(e.ts))}</div></div>`).join('')
+      : '<div class="muted">No events recorded yet.</div>';
 
+    if (o.isOwner && Array.isArray(o.users)) renderUsers(o.users);
+    updatePlanPreview();
+  }
+
+  $('search-box').placeholder = isAdmin ? 'Search key, ID, customer, machine...' : 'Search License ID or plan...';
   renderTable();
-  updatePlanPreview();
 }
 
 function renderTable() {
   const o = state.overview;
   if (!o) return;
+  const isAdmin = o.role === 'admin' || o.isOwner;
   const q = state.search.trim().toLowerCase();
+
+  if (!isAdmin) {
+    $('keys-thead').innerHTML = `<tr>
+      <th>License ID</th>
+      <th>Plan</th>
+      <th>Status</th>
+      <th>Start / Created</th>
+      <th>Expiry &amp; Remaining Time</th>
+    </tr>`;
+  } else {
+    $('keys-thead').innerHTML = `<tr>
+      <th>License Key</th>
+      <th>License ID &amp; Customer</th>
+      <th>Plan &amp; Features</th>
+      <th>Status</th>
+      <th>Created / Activated</th>
+      <th>Time Period &amp; Remaining</th>
+      <th>Bound Hardware (SSD + MAC)</th>
+      <th>Actions</th>
+    </tr>`;
+  }
+
   const filtered = o.keys.filter((r) => {
     if (state.statusFilter === 'expiring') {
       if (!(r.effectiveStatus === 'active' && r.remainingDays !== null && r.remainingDays <= 14)) return false;
     } else if (state.statusFilter !== 'all' && r.effectiveStatus !== state.statusFilter) return false;
     if (state.planFilter !== 'all' && r.plan !== state.planFilter) return false;
     if (q) {
-      const hay = `${r.key} ${r.licenseId} ${r.customer} ${r.plan} ${r.bound?.displayId || ''}`.toLowerCase();
+      const hay = isAdmin
+        ? `${r.key} ${r.licenseId} ${r.customer} ${r.plan} ${r.bound?.displayId || ''}`.toLowerCase()
+        : `${r.licenseId} ${r.plan}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
+  const colSpan = isAdmin ? 8 : 5;
   if (!filtered.length) {
-    $('keys-tbody').innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center;padding:28px">No matching license keys.</td></tr>';
+    $('keys-tbody').innerHTML = `<tr><td colspan="${colSpan}" class="muted" style="text-align:center;padding:28px">No matching license keys.</td></tr>`;
     return;
   }
 
   $('keys-tbody').innerHTML = filtered.map((r) => {
-    const period = r.perpetual ? 'Perpetual' : r.expiresAt ? `${fmtDate(r.expiresAt)}` : `${r.validityDays} days (on first activation)`;
+    const period = r.perpetual ? 'Perpetual' : r.expiresAt ? fmtDate(r.expiresAt) : `${r.validityDays} days (on first activation)`;
     const rem = r.perpetual ? '<span class="muted">No expiry</span>'
       : r.remainingDays !== null ? `<strong>${r.remainingDays}d left</strong>`
       : '<span class="muted">Not started</span>';
+
+    if (!isAdmin) {
+      return `<tr>
+        <td><div class="mono" style="font-weight:700">${esc(r.licenseId)}</div></td>
+        <td><span class="badge b-plan">${esc(r.plan)}</span></td>
+        <td>${statusBadge(r)}</td>
+        <td><div>Start: ${esc(fmtDate(r.startDate || r.activatedAt || r.createdAt))}</div><div class="muted" style="font-size:11.5px">Created: ${esc(fmtDate(r.createdAt))}</div></td>
+        <td><div>${esc(period)}</div><div>${rem}</div></td>
+      </tr>`;
+    }
+
     const hw = r.bound
       ? `<div class="mono" style="font-size:12px">${esc(r.bound.displayId || r.bound.hwid.slice(0, 14))}</div><div class="muted" style="font-size:11.5px">SSD + ${r.bound.macH?.length || 0} MAC(s)</div>`
       : '<span class="muted">Not bound yet</span>';
@@ -513,27 +748,16 @@ function updatePlanPreview() {
   $('c-plan-preview').textContent = 'Features: ' + (plans[p] || []).join(', ');
 }
 
-// ---- Events ----
-$('login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('login-err').classList.add('hidden');
-  try {
-    await api('/api/admin/login', 'POST', { password: $('login-pass').value });
-    $('login-pass').value = '';
-    showApp();
-    await refresh();
-  } catch (err) {
-    $('login-err').textContent = err.message;
-    $('login-err').classList.remove('hidden');
-  }
-});
-
-$('btn-logout').addEventListener('click', async () => {
-  await api('/api/admin/logout', 'POST', {});
+async function logout() {
+  await fetch('/api/auth/logout', { method: 'POST' });
   showLogin();
-});
+}
 
-$('btn-refresh').addEventListener('click', () => refresh().then(() => toast('Refreshed')));
+$('btn-logout').addEventListener('click', logout);
+$('btn-pend-logout').addEventListener('click', logout);
+$('btn-den-logout').addEventListener('click', logout);
+$('btn-check-status').addEventListener('click', () => boot(false));
+$('btn-refresh').addEventListener('click', () => refresh().then(() => toast('Refreshed')).catch(() => {}));
 
 $('status-pills').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-st]');
@@ -544,6 +768,21 @@ $('status-pills').addEventListener('click', (e) => {
 });
 $('filter-plan').addEventListener('change', (e) => { state.planFilter = e.target.value; renderTable(); });
 $('search-box').addEventListener('input', (e) => { state.search = e.target.value; renderTable(); });
+
+// Owner User Permissions actions
+$('users-tbody').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-uact]');
+  if (!b) return;
+  const action = b.dataset.uact;
+  const email = b.dataset.email;
+  try {
+    await api('/api/admin/users/decision', 'POST', { email, action });
+    toast('Updated access for ' + email);
+    await refresh();
+  } catch (err) {
+    toast(err.message);
+  }
+});
 
 // Create Key Modal
 $('btn-new').addEventListener('click', () => {
@@ -604,13 +843,13 @@ $('create-form').addEventListener('submit', async (e) => {
   }
 });
 
-// Table Row Actions
+// Table Row Actions (Admin-only)
 $('keys-tbody').addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-act]');
   if (!b) return;
   const act = b.dataset.act;
   const key = b.dataset.key;
-  const rec = state.overview.keys.find((x) => x.key === key);
+  const rec = state.overview?.keys.find((x) => x.key === key);
   if (!rec) return;
 
   if (act === 'copy') {
@@ -628,7 +867,7 @@ $('keys-tbody').addEventListener('click', async (e) => {
         downloadLic(res.fileName, res.license);
         toast('Exported ' + res.fileName);
         await refresh();
-      } catch (err) { alert(err.message); }
+      } catch (err) { toast(err.message); }
       return;
     }
     state.exportTarget = key;
@@ -710,39 +949,37 @@ $('extend-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('btn-passwd').addEventListener('click', () => {
-  $('pw-cur').value = '';
-  $('pw-new').value = '';
-  $('pw-err').classList.add('hidden');
-  $('modal-passwd').classList.remove('hidden');
-});
-$('pw-close').addEventListener('click', () => $('modal-passwd').classList.add('hidden'));
-$('pw-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('pw-err').classList.add('hidden');
-  try {
-    await api('/api/admin/password', 'POST', { currentPassword: $('pw-cur').value, newPassword: $('pw-new').value });
-    $('modal-passwd').classList.add('hidden');
-    toast('Password updated');
-  } catch (err) {
-    $('pw-err').textContent = err.message;
-    $('pw-err').classList.remove('hidden');
+async function boot(silent = false) {
+  const params = new URLSearchParams(location.search);
+  const authErr = params.get('auth_error') || '';
+  if (authErr) {
+    history.replaceState(null, '', location.pathname);
   }
-});
-
-(async () => {
   try {
-    const s = await api('/api/admin/session');
-    if (s.authenticated) {
-      showApp();
-      await refresh();
-    } else {
-      showLogin();
+    const res = await fetch('/api/auth/session');
+    const s = await res.json();
+    $('oauth-not-ready').classList.toggle('hidden', Boolean(s.googleConfigured));
+    if (!s.authenticated || !s.user) {
+      showLogin(authErr);
+      return;
     }
-  } catch {
-    showLogin();
+    state.session = s.user;
+    if (s.user.status === 'pending') {
+      showPending(s.user);
+      return;
+    }
+    if (s.user.status !== 'approved') {
+      showDenied(s.user);
+      return;
+    }
+    showApp(s.user);
+    await refresh();
+  } catch (err) {
+    if (!silent) showLogin(authErr || err.message);
   }
-})();
+}
+
+boot();
 </script>
 </body>
 </html>
