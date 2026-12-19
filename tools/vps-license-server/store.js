@@ -114,7 +114,7 @@ function loadDb(dbFile = KEYS_FILE) {
 function saveDb(db, dbFile = KEYS_FILE) {
   fs.mkdirSync(path.dirname(dbFile), { recursive: true });
   const tmp = dbFile + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmp, dbFile);
 }
 
@@ -390,11 +390,16 @@ function deleteKey(target, { dbFile = KEYS_FILE } = {}) {
   return removed;
 }
 
+const MAX_EVENTS_BYTES = 2 * 1024 * 1024;
+
 function appendEvent(evt, eventsFile = EVENTS_FILE) {
   try {
     fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
+    if (fs.existsSync(eventsFile) && fs.statSync(eventsFile).size >= MAX_EVENTS_BYTES) {
+      fs.renameSync(eventsFile, `${eventsFile}.1`);
+    }
     const row = { ts: new Date().toISOString(), ...evt };
-    fs.appendFileSync(eventsFile, JSON.stringify(row) + '\n', 'utf8');
+    fs.appendFileSync(eventsFile, JSON.stringify(row) + '\n', { encoding: 'utf8', mode: 0o600 });
   } catch {
     /* ignore log write errors */
   }

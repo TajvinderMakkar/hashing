@@ -36,12 +36,47 @@ extern "C" const PfnDliHook __pfnDliNotifyHook2 = LoadExeHook;
 
 namespace {
 
-// Compiled-in secrets for hardware-ID HMACs and AES-256-GCM license envelopes.
-constexpr const char kNativeSalt[] = "hv-hwid-v1-9c4e7b2a8f10d3e6";
-constexpr const char kPortableKeySeed[] = "hv-lic-env-v2-5a91f3c8d04e72b6a19c3f8e4d70b219";
-constexpr const char kLocalSealSalt[] = "hv-local-seal-v2-3e8a19c4f720d5b8";
-constexpr const char kPortableAad[] = "HV-LIC-PORTABLE-V2";
-constexpr const char kLocalAad[] = "HV-LIC-LOCAL-V2";
+// Compile-time XOR-masked secrets so raw key material never appears as plaintext in binary strings.
+template <size_t N>
+struct MaskedSecret {
+  unsigned char data[N]{};
+  unsigned char key{};
+  constexpr MaskedSecret(const char (&src)[N], unsigned char k) : key(k) {
+    for (size_t i = 0; i < N; ++i) {
+      data[i] = static_cast<unsigned char>(src[i]) ^ static_cast<unsigned char>(k + (i * 17u));
+    }
+  }
+  std::string reveal() const {
+    std::string out(N > 0 ? N - 1 : 0, '\0');
+    for (size_t i = 0; i + 1 < N; ++i) {
+      out[i] = static_cast<char>(data[i] ^ static_cast<unsigned char>(key + (i * 17u)));
+    }
+    return out;
+  }
+};
+
+void ScrubString(std::string& s) {
+  if (!s.empty()) SecureZeroMemory(s.data(), s.size());
+  s.clear();
+}
+
+void ScrubVec(std::vector<unsigned char>& v) {
+  if (!v.empty()) SecureZeroMemory(v.data(), v.size());
+  v.clear();
+}
+
+bool IsNativeDebuggerActive() {
+  if (::IsDebuggerPresent()) return true;
+  BOOL remote = FALSE;
+  if (::CheckRemoteDebuggerPresent(::GetCurrentProcess(), &remote) && remote) return true;
+  return false;
+}
+
+constexpr auto kNativeSaltEnc = MaskedSecret("hv-hwid-v1-9c4e7b2a8f10d3e6", 0x3C);
+constexpr auto kPortableKeySeedEnc = MaskedSecret("hv-lic-env-v2-5a91f3c8d04e72b6a19c3f8e4d70b219", 0x5A);
+constexpr auto kLocalSealSaltEnc = MaskedSecret("hv-local-seal-v2-3e8a19c4f720d5b8", 0x71);
+constexpr auto kPortableAadEnc = MaskedSecret("HV-LIC-PORTABLE-V2", 0xA3);
+constexpr auto kLocalAadEnc = MaskedSecret("HV-LIC-LOCAL-V2", 0x94);
 
 std::string ToHexLower(const unsigned char* data, size_t len) {
   static constexpr char kHex[] = "0123456789abcdef";
@@ -479,12 +514,13 @@ Snapshot CaptureSnapshot() {
   s.ssdPresent = !ssd.empty();
   s.macCount = static_cast<int>(macs.size());
 
+  std::string nativeSalt = kNativeSaltEnc.reveal();
   if (!ssd.empty()) {
-    HmacSha256Hex(kNativeSalt, "ssd:" + ssd, s.ssdH);
+    HmacSha256Hex(nativeSalt, "ssd:" + ssd, s.ssdH);
   }
   for (const auto& m : macs) {
     std::string mh;
-    if (HmacSha256Hex(kNativeSalt, "mac:" + m, mh)) {
+    if (HmacSha256Hex(nativeSalt, "mac:" + m, mh)) {
       s.macH.push_back(mh);
     }
   }
@@ -493,7 +529,9 @@ Snapshot CaptureSnapshot() {
     if (i > 0) composite.push_back(',');
     composite += s.macH[i];
   }
-  HmacSha256Hex(kNativeSalt, "hwid:" + composite, s.hwid);
+  HmacSha256Hex(nativeSalt, "hwid:" + composite, s.hwid);
+  ScrubString(nativeSalt);
+  ScrubString(ssd);
   return s;
 }
 
@@ -525,7 +563,7 @@ napi_value JsStrictCheck(napi_env env, napi_callback_info info) {
   napi_value res;
   napi_create_object(env, &res);
 
-  if (argc < 2) {
+  if (argc < 2 || IsNativeDebuggerActive()) {
     SetPropBool(env, res, "ok", false);
     SetPropStr(env, res, "code", "CORRUPT");
     return res;
@@ -613,20 +651,30 @@ napi_value JsOpenPortable(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   napi_value nullVal;
   napi_get_null(env, &nullVal);
-  if (argc < 3) return nullVal;
+  if (argc < 3 || IsNativeDebuggerActive()) return nullVal;
 
   std::vector<unsigned char> iv, tag, ct, key;
-  if (!Base64Decode(GetNapiString(env, args[0]), iv) ||
-      !Base64Decode(GetNapiString(env, args[1]), tag) ||
-      !Base64Decode(GetNapiString(env, args[2]), ct) ||
-      !Sha256Raw(kPortableKeySeed, key)) {
+  std::string seed = kPortableKeySeedEnc.reveal();
+  std::string aad = kPortableAadEnc.reveal();
+  bool okDecode = Base64Decode(GetNapiString(env, args[0]), iv) &&
+                  Base64Decode(GetNapiString(env, args[1]), tag) &&
+                  Base64Decode(GetNapiString(env, args[2]), ct) &&
+                  Sha256Raw(seed, key);
+  ScrubString(seed);
+  if (!okDecode) {
+    ScrubString(aad);
+    ScrubVec(key);
     return nullVal;
   }
   std::string pt;
-  if (!Aes256GcmDecrypt(key, kPortableAad, iv, tag, ct, pt)) return nullVal;
+  bool okDec = Aes256GcmDecrypt(key, aad, iv, tag, ct, pt);
+  ScrubString(aad);
+  ScrubVec(key);
+  if (!okDec) return nullVal;
 
   napi_value out;
   napi_create_string_utf8(env, pt.c_str(), pt.size(), &out);
+  ScrubString(pt);
   return out;
 }
 
@@ -636,14 +684,23 @@ napi_value JsSealLocal(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   napi_value nullVal;
   napi_get_null(env, &nullVal);
-  if (argc < 1) return nullVal;
+  if (argc < 1 || IsNativeDebuggerActive()) return nullVal;
 
   Snapshot snap = CaptureSnapshot();
   if (!snap.ssdPresent) return nullVal;
 
   std::vector<unsigned char> key, iv, tag, ct;
-  if (!HmacSha256Raw(kLocalSealSalt, "local:" + snap.ssdH, key)) return nullVal;
-  if (!Aes256GcmEncrypt(key, kLocalAad, GetNapiString(env, args[0]), iv, tag, ct)) return nullVal;
+  std::string salt = kLocalSealSaltEnc.reveal();
+  std::string aad = kLocalAadEnc.reveal();
+  bool okKey = HmacSha256Raw(salt, "local:" + snap.ssdH, key);
+  ScrubString(salt);
+  if (!okKey || !Aes256GcmEncrypt(key, aad, GetNapiString(env, args[0]), iv, tag, ct)) {
+    ScrubString(aad);
+    ScrubVec(key);
+    return nullVal;
+  }
+  ScrubString(aad);
+  ScrubVec(key);
 
   napi_value obj;
   napi_create_object(env, &obj);
@@ -659,23 +716,33 @@ napi_value JsOpenLocal(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   napi_value nullVal;
   napi_get_null(env, &nullVal);
-  if (argc < 3) return nullVal;
+  if (argc < 3 || IsNativeDebuggerActive()) return nullVal;
 
   Snapshot snap = CaptureSnapshot();
   if (!snap.ssdPresent) return nullVal;
 
   std::vector<unsigned char> iv, tag, ct, key;
-  if (!Base64Decode(GetNapiString(env, args[0]), iv) ||
-      !Base64Decode(GetNapiString(env, args[1]), tag) ||
-      !Base64Decode(GetNapiString(env, args[2]), ct) ||
-      !HmacSha256Raw(kLocalSealSalt, "local:" + snap.ssdH, key)) {
+  std::string salt = kLocalSealSaltEnc.reveal();
+  std::string aad = kLocalAadEnc.reveal();
+  bool okKey = Base64Decode(GetNapiString(env, args[0]), iv) &&
+               Base64Decode(GetNapiString(env, args[1]), tag) &&
+               Base64Decode(GetNapiString(env, args[2]), ct) &&
+               HmacSha256Raw(salt, "local:" + snap.ssdH, key);
+  ScrubString(salt);
+  if (!okKey) {
+    ScrubString(aad);
+    ScrubVec(key);
     return nullVal;
   }
   std::string pt;
-  if (!Aes256GcmDecrypt(key, kLocalAad, iv, tag, ct, pt)) return nullVal;
+  bool okDec = Aes256GcmDecrypt(key, aad, iv, tag, ct, pt);
+  ScrubString(aad);
+  ScrubVec(key);
+  if (!okDec) return nullVal;
 
   napi_value out;
   napi_create_string_utf8(env, pt.c_str(), pt.size(), &out);
+  ScrubString(pt);
   return out;
 }
 

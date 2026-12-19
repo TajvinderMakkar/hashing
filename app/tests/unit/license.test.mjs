@@ -496,3 +496,56 @@ test('encrypted .lic envelope and local AES-256-GCM storage hide all details and
   assert.equal(expired.code, 'EXPIRED');
   assert.equal(expired.message, 'Your software license has expired. Please contact our support team to renew your license.');
 });
+
+test('server rate-limits /api/activate per IP and backup.js creates pruned JSON-validated snapshots', async () => {
+  const { runBackup } = require(join(repoDir, 'tools', 'vps-license-server', 'backup.js'));
+  const dataDir = mkdtempSync(join(scratch, 'rl-data-'));
+  const backupsDir = mkdtempSync(join(scratch, 'rl-bak-'));
+  const vpsDb = join(dataDir, 'keys.json');
+  const eventsFile = join(dataDir, 'events.jsonl');
+  const adminFile = join(dataDir, 'admin.json');
+  const usersFile = join(dataDir, 'users.json');
+
+  const srv = createServer({ dbFile: vpsDb, eventsFile, adminFile, usersFile, privKey, quiet: true });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 25 attempts allowed for IP A, 26th must return 429 RATE_LIMITED with Retry-After
+    for (let i = 0; i < 25; i++) {
+      const r = await fetch(`${base}/api/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+        body: JSON.stringify({ key: 'HVK-0000-0000-0000-0000', requestBlob: 'invalid' }),
+      });
+      assert.equal(r.status, 400);
+    }
+    const blocked = await fetch(`${base}/api/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: JSON.stringify({ key: 'HVK-0000-0000-0000-0000', requestBlob: 'invalid' }),
+    });
+    assert.equal(blocked.status, 429);
+    assert.equal((await blocked.json()).code, 'RATE_LIMITED');
+    assert.ok(Number(blocked.headers.get('retry-after')) >= 1);
+
+    // Different IP is unaffected
+    const otherIp = await fetch(`${base}/api/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.20' },
+      body: JSON.stringify({ key: 'HVK-0000-0000-0000-0000', requestBlob: 'invalid' }),
+    });
+    assert.equal(otherIp.status, 400);
+
+    // Verify backup.js creates snapshot and prunes beyond keep=2
+    for (let k = 0; k < 3; k++) {
+      await new Promise((r) => setTimeout(r, 15));
+      const res = runBackup({ dataDir, backupsDir, keep: 2 });
+      assert.ok(res.copied.includes('admin.json'));
+    }
+    assert.equal(require('node:fs').readdirSync(backupsDir).length, 2);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});

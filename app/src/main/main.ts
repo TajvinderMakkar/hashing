@@ -33,7 +33,7 @@ const isDev = !app.isPackaged;
 const rendererRoot = resolve(__dirname, '..', 'renderer');
 
 function enginePath(): string {
-  if (process.env.HV_ENGINE_PATH) return process.env.HV_ENGINE_PATH;
+  if (!app.isPackaged && process.env.HV_ENGINE_PATH) return process.env.HV_ENGINE_PATH;
   if (app.isPackaged) return join(process.resourcesPath, 'engine', 'hashvault_engine.exe');
   // Development: the full build (with the optional CUDA backend) when present, else CPU-only.
   for (const preset of ['cuda', 'cpu']) {
@@ -162,9 +162,18 @@ function createWindow(): void {
       nodeIntegration: false,
       webSecurity: true,
       spellcheck: false,
-      devTools: isDev || process.env.HV_DEVTOOLS === '1',
+      devTools: isDev,
     },
   });
+  if (!isDev) {
+    win.webContents.on('devtools-opened', () => win?.webContents.closeDevTools());
+    win.webContents.on('before-input-event', (e, input) => {
+      const k = input.key.toLowerCase();
+      if (k === 'f12' || ((input.control || input.meta) && input.shift && (k === 'i' || k === 'j' || k === 'c'))) {
+        e.preventDefault();
+      }
+    });
+  }
   win.once('ready-to-show', () => win?.show());
   win.on('focus', () => { void checkAndNotifyLicense(); });
   win.on('closed', () => (win = null));
@@ -499,9 +508,13 @@ app.whenReady().then(() => {
   engine.start();
   createWindow();
   setInterval(() => { checkAndNotifyLicense(); }, 60_000);
-  void checkOnlineRevocation(dataDir, app.getVersion()).then((revoked) => {
-    if (revoked) checkAndNotifyLicense();
-  });
+  const runOnlineRevocationCheck = () => {
+    void checkOnlineRevocation(dataDir, app.getVersion()).then((revoked) => {
+      if (revoked) checkAndNotifyLicense();
+    });
+  };
+  runOnlineRevocationCheck();
+  setInterval(runOnlineRevocationCheck, 15 * 60_000);
 });
 
 let quitting = false;

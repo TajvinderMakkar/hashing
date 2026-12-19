@@ -1,7 +1,10 @@
 // Native hardware-ID bridge backed by app/native/hv_hwid.node.
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
+
+declare const __HV_NATIVE_SHA256__: string | undefined;
 
 export interface HardwareSnapshot {
   ssdH: string;
@@ -34,8 +37,15 @@ export interface NativeHwidAddon {
 
 let cachedAddon: NativeHwidAddon | null = null;
 
+function isPackagedBinary(): boolean {
+  const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const exe = process.execPath.toLowerCase();
+  return !process.defaultApp && Boolean(resPath) && !exe.endsWith('\\node.exe') && !exe.endsWith('\\electron.exe') && !exe.endsWith('/node') && !exe.endsWith('/electron');
+}
+
 function resolveAddonPath(): string {
-  if (process.env.HV_HWID_ADDON && existsSync(process.env.HV_HWID_ADDON)) {
+  const packaged = isPackagedBinary();
+  if (!packaged && process.env.HV_HWID_ADDON && existsSync(process.env.HV_HWID_ADDON)) {
     return process.env.HV_HWID_ADDON;
   }
   const candidates: string[] = [];
@@ -43,10 +53,12 @@ function resolveAddonPath(): string {
   if (resPath) {
     candidates.push(join(resPath, 'native', 'hv_hwid.node'));
   }
-  // out/main/main.cjs -> ../../native/hv_hwid.node
-  candidates.push(resolve(__dirname, '..', '..', 'native', 'hv_hwid.node'));
-  // src/main/license -> ../../../native/hv_hwid.node
-  candidates.push(resolve(__dirname, '..', '..', '..', 'native', 'hv_hwid.node'));
+  if (!packaged) {
+    // out/main/main.cjs -> ../../native/hv_hwid.node
+    candidates.push(resolve(__dirname, '..', '..', 'native', 'hv_hwid.node'));
+    // src/main/license -> ../../../native/hv_hwid.node
+    candidates.push(resolve(__dirname, '..', '..', '..', 'native', 'hv_hwid.node'));
+  }
   for (const p of candidates) {
     if (existsSync(p)) return p;
   }
@@ -55,8 +67,16 @@ function resolveAddonPath(): string {
 
 export function getAddon(): NativeHwidAddon {
   if (cachedAddon) return cachedAddon;
+  const addonPath = resolveAddonPath();
+  if (isPackagedBinary()) {
+    const expected = typeof __HV_NATIVE_SHA256__ === 'string' ? __HV_NATIVE_SHA256__ : '';
+    const actual = createHash('sha256').update(readFileSync(addonPath)).digest('hex');
+    if (!expected || actual !== expected) {
+      throw new Error('Native hardware module integrity verification failed.');
+    }
+  }
   const req = createRequire(join(__dirname, 'hwid.cjs'));
-  cachedAddon = req(resolveAddonPath()) as NativeHwidAddon;
+  cachedAddon = req(addonPath) as NativeHwidAddon;
   return cachedAddon;
 }
 

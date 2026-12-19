@@ -12,6 +12,10 @@ import { captureSnapshot } from './hwid';
 export const DEFAULT_LICENSE_SERVER = 'https://hashintact.tech';
 
 export function licenseServerUrl(): string {
+  const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const exe = process.execPath.toLowerCase();
+  const packaged = !process.defaultApp && Boolean(resPath) && !exe.endsWith('\\node.exe') && !exe.endsWith('\\electron.exe') && !exe.endsWith('/node') && !exe.endsWith('/electron');
+  if (packaged) return DEFAULT_LICENSE_SERVER;
   return (process.env.HV_LICENSE_SERVER || DEFAULT_LICENSE_SERVER).replace(/\/+$/, '');
 }
 

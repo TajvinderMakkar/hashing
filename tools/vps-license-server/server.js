@@ -42,15 +42,52 @@ function readJsonBody(req, maxBytes = 256 * 1024) {
   });
 }
 
-function sendJson(res, status, data, extraHeaders = {}) {
+function sendJson(res, status, data, extraHeaders = {}, req = null) {
   const body = JSON.stringify(data);
+  const httpsHdr = req && String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https')
+    ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' }
+    : {};
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    ...httpsHdr,
     ...extraHeaders,
   });
   res.end(body);
+}
+
+function clientIp(req) {
+  return String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+    .split(',')[0]
+    .trim();
+}
+
+function createRateLimiter({ maxEntries = 10_000 } = {}) {
+  const buckets = new Map();
+  function check(bucket, ip, limit, windowMs, nowMs = Date.now()) {
+    const key = `${bucket}:${ip}`;
+    let entry = buckets.get(key);
+    if (!entry || nowMs >= entry.resetAt) {
+      if (buckets.size >= maxEntries) {
+        for (const [k, v] of buckets) {
+          if (nowMs >= v.resetAt) buckets.delete(k);
+        }
+        if (buckets.size >= maxEntries) buckets.clear();
+      }
+      entry = { count: 1, resetAt: nowMs + windowMs };
+      buckets.set(key, entry);
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    entry.count += 1;
+    if (entry.count > limit) {
+      return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - nowMs) / 1000)) };
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  return { check };
 }
 
 function readTunnelUrl(dataDir) {
@@ -135,6 +172,7 @@ function createServer({
   quiet = false,
 } = {}) {
   const log = (...args) => { if (!quiet) console.log(new Date().toISOString(), ...args); };
+  const limiter = createRateLimiter();
   const auth = createAuthManager({
     adminFile,
     usersFile,
@@ -147,8 +185,28 @@ function createServer({
   });
   const dataDir = path.dirname(dbFile);
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
+    try {
     const url = new URL(req.url || '/', 'http://localhost');
+    const ip = clientIp(req);
+
+    const enforceLimit = (bucket, limit, windowMs) => {
+      const r = limiter.check(bucket, ip, limit, windowMs);
+      if (!r.allowed) {
+        sendJson(res, 429, {
+          ok: false,
+          code: 'RATE_LIMITED',
+          message: `Too many requests. Please wait ${r.retryAfterSec}s and try again.`,
+        }, { 'Retry-After': String(r.retryAfterSec) }, req);
+        return false;
+      }
+      return true;
+    };
+
+    if (req.method === 'GET' && url.pathname === '/favicon.ico') {
+      res.writeHead(204, { 'Cache-Control': 'public, max-age=86400' });
+      return res.end();
+    }
 
     if (req.method === 'GET' && url.pathname === '/health') {
       const db = loadDb(dbFile);
@@ -157,7 +215,7 @@ function createServer({
         service: 'hashvault-license-server',
         keys: Object.keys(db.keys).length,
         googleConfigured: auth.isGoogleConfigured(),
-      });
+      }, {}, req);
     }
 
     if (req.method === 'GET' && url.pathname === '/privacy') {
@@ -188,6 +246,7 @@ function createServer({
 
     // ---- Desktop Licensing Endpoints ----
     if (req.method === 'POST' && url.pathname === '/api/activate') {
+      if (!enforceLimit('activate', 25, 15 * 60_000)) return;
       try {
         const body = await readJsonBody(req);
         const result = activateKey(body, { dbFile, privKey });
@@ -208,6 +267,7 @@ function createServer({
     }
 
     if (req.method === 'POST' && url.pathname === '/api/check') {
+      if (!enforceLimit('check', 60, 5 * 60_000)) return;
       try {
         const body = await readJsonBody(req);
         const result = checkLicenseStatus(body, { dbFile });
@@ -219,6 +279,7 @@ function createServer({
 
     // ---- Google-Only Auth Endpoints ----
     if (req.method === 'GET' && url.pathname === '/api/auth/google') {
+      if (!enforceLimit('oauth', 30, 10 * 60_000)) return;
       try {
         const { url: authUrl, cookie } = auth.beginGoogleAuth(req);
         res.writeHead(302, {
@@ -237,6 +298,7 @@ function createServer({
     }
 
     if (req.method === 'GET' && url.pathname === '/api/auth/google/callback') {
+      if (!enforceLimit('oauth', 30, 10 * 60_000)) return;
       try {
         const query = Object.fromEntries(url.searchParams.entries());
         const { user, isNewRequest, cookies } = await auth.finishGoogleAuth(req, query);
@@ -292,6 +354,7 @@ function createServer({
 
     // ---- Protected Admin / Portal Endpoints ----
     if (url.pathname.startsWith('/api/admin/')) {
+      if (req.method !== 'GET' && !enforceLimit('admin_write', 120, 60_000)) return;
       const sess = auth.resolveSession(req);
       if (!sess.authenticated || !sess.user) {
         return sendJson(res, 401, { ok: false, code: 'UNAUTHENTICATED', message: 'Google Sign-In required.' });
@@ -484,8 +547,20 @@ function createServer({
       }
     }
 
-    return sendJson(res, 404, { ok: false, message: 'Not found' });
+    return sendJson(res, 404, { ok: false, message: 'Not found' }, {}, req);
+    } catch (err) {
+      log('UNHANDLED_HTTP_ERROR', err?.stack || err);
+      if (!res.headersSent) {
+        return sendJson(res, 500, { ok: false, code: 'INTERNAL_ERROR', message: 'Internal server error' }, {}, req);
+      }
+      res.end();
+    }
   });
+
+  server.requestTimeout = 15_000;
+  server.headersTimeout = 10_000;
+  server.keepAliveTimeout = 65_000;
+  return server;
 }
 
 if (require.main === module) {
@@ -494,6 +569,13 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => {
     console.log(`HashVault License Server listening on http://${HOST}:${PORT}`);
   });
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+  process.on('unhandledRejection', (err) => console.error('UnhandledRejection:', err));
 }
 
 module.exports = { createServer, sanitizeForViewer };

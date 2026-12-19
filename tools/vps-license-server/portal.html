@@ -448,7 +448,13 @@ async function api(url, method = 'GET', body) {
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = await res.json();
+  const raw = await res.text();
+  let data = {};
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    throw new Error(`Server returned an unexpected response (HTTP ${res.status}).`);
+  }
   if (res.status === 401) {
     showLogin();
     throw new Error(data.message || 'Sign in required');
@@ -818,6 +824,8 @@ $('create-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('create-err').classList.add('hidden');
   $('create-res').classList.add('hidden');
+  const submitBtn = e.target.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = true;
   try {
     const payload = {
       customer: $('c-customer').value.trim(),
@@ -840,6 +848,8 @@ $('create-form').addEventListener('submit', async (e) => {
   } catch (err) {
     $('create-err').textContent = err.message;
     $('create-err').classList.remove('hidden');
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
   }
 });
 
