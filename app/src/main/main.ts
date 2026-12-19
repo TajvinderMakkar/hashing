@@ -175,7 +175,10 @@ function createWindow(): void {
     });
   }
   win.once('ready-to-show', () => win?.show());
-  win.on('focus', () => { void checkAndNotifyLicense(); });
+  win.on('focus', () => {
+    void checkAndNotifyLicense();
+    triggerOnlineRevocationCheck();
+  });
   win.on('closed', () => (win = null));
   void win.loadURL('hv://app/index.html');
 }
@@ -185,6 +188,16 @@ function send(channel: string, payload: unknown): void {
 }
 
 let lastLicenseSig = '';
+let lastOnlineCheckMs = 0;
+
+function triggerOnlineRevocationCheck(force = false): void {
+  const now = Date.now();
+  if (!force && now - lastOnlineCheckMs < 60_000) return;
+  lastOnlineCheckMs = now;
+  void checkOnlineRevocation(dataDir, app.getVersion()).then((revoked) => {
+    if (revoked) checkAndNotifyLicense();
+  });
+}
 
 function checkAndNotifyLicense(): LicenseStatusInfo {
   const s = guardLicense({ dataDir, appVersion: app.getVersion() });
@@ -508,13 +521,8 @@ app.whenReady().then(() => {
   engine.start();
   createWindow();
   setInterval(() => { checkAndNotifyLicense(); }, 60_000);
-  const runOnlineRevocationCheck = () => {
-    void checkOnlineRevocation(dataDir, app.getVersion()).then((revoked) => {
-      if (revoked) checkAndNotifyLicense();
-    });
-  };
-  runOnlineRevocationCheck();
-  setInterval(runOnlineRevocationCheck, 15 * 60_000);
+  triggerOnlineRevocationCheck(true);
+  setInterval(() => triggerOnlineRevocationCheck(true), 15 * 60_000);
 });
 
 let quitting = false;
